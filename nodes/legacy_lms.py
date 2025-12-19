@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 # Setup config path in the same directory as the script
 # Using the module's directory instead of the original location
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "config", "lms_config.ini")
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lms_config.ini")
 
 # Global variable to reuse the client across the session
 _LMS_CLIENT_INSTANCE = None
