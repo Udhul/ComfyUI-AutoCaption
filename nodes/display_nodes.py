@@ -2,7 +2,7 @@ import hashlib
 
 class ShowText:
     def __init__(self):
-        """Display node with index selection. Formatting handled by the frontend (js/show_text.js)"""
+        """Formatting handled by the frontend (js/show_text.js)"""
         pass
 
     @classmethod
@@ -55,8 +55,10 @@ class ShowText:
                 else:
                     # Use standard Python reverse indexing
                     selected_text = flat_text[idx]
-        else:
-            selected_text = "Error: Input list is empty."
+        # else:
+        #     # Empty input case - should create corresponding boxes and forward original value on selection
+        #     # No special error handling needed beyond what's already in place
+        #     pass
 
         # Send the raw list to the frontend and return the selected string to output
         return {"ui": {"text": text}, "result": (selected_text,)}
