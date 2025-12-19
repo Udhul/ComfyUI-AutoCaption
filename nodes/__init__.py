@@ -1,6 +1,5 @@
 # Node package initialization
-from .text_utils import TextAdder, TextReplacer
-from .display_nodes import ShowText
+from .text_utils import TextAdder, TextReplacer, ShowText
 from .inference import Inference
 from .legacy_lms import LMStudioCaptioner
 
