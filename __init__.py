@@ -1,22 +1,25 @@
-# custom_nodes/comfyui_image_caption_lms/__init__.py
-from .nodes import LMStudioCaptioner, PrintText, IterableIndexSelector, ShowText
-
+# Main package initialization
+from .nodes.text_utils import TextAdder, TextReplacer
+from .nodes.display_nodes import ShowText
+from .nodes.inference import Inference
+from .nodes.legacy_lms import LMStudioCaptioner
 
 WEB_DIRECTORY = "./js"
 
 NODE_CLASS_MAPPINGS = {
-    "LMStudioCaptioner": LMStudioCaptioner,
-    "PrintText": PrintText,
-    "IterableIndexSelector": IterableIndexSelector,
-    "ShowText": ShowText
+    "AutoCaptionTextAdder": TextAdder,
+    "AutoCaptionTextReplacer": TextReplacer,
+    "AutoCaptionShowText": ShowText,
+    "AutoCaptionInference": Inference,
+    "AutoCaptionLMStudioCaptioner": LMStudioCaptioner
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "LMStudioCaptioner": "Image Captioner (LM Studio)",
-    "PrintText": "Print Text (Console)",
-    "IterableIndexSelector": "Select List Index",
-    "ShowText": "Show Text"
+    "AutoCaptionTextAdder": "Text Adder",
+    "AutoCaptionTextReplacer": "Text Replacer",
+    "AutoCaptionShowText": "Show Text",
+    "AutoCaptionInference": "Inference",
+    "AutoCaptionLMStudioCaptioner": "Image Captioner (Legacy)"
 }
 
 __all__ = ['NODE_CLASS_MAPPINGS', 'NODE_DISPLAY_NAME_MAPPINGS', 'WEB_DIRECTORY']
-

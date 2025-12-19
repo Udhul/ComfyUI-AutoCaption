@@ -2,9 +2,9 @@ import { app } from "/scripts/app.js";
 import { ComfyWidgets } from "/scripts/widgets.js";
 
 app.registerExtension({
-    name: "Custom.ShowText",
+    name: "AutoCaption.ShowText",
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
-        if (nodeData.name === "ShowText") {
+        if (nodeData.name === "AutoCaptionShowText") {
             
             // Helper function to render boxes without changing your logic
             const applyTextWidgets = function(node, rawData) {
