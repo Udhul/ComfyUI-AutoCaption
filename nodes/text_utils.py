@@ -4,8 +4,8 @@ class BaseTextNode:
     """Base class for all text manipulation nodes"""
     
     @classmethod  
-    def IS_CHANGED(cls, *args):
-        input_str = str(args)
+    def IS_CHANGED(cls, *args, **kwargs):
+        input_str = str(args) + str(kwargs.values()) # TODO VERIFY AND FIX node state. got this before. WARNING: BaseTextNode.IS_CHANGED() got an unexpected keyword argument 'prefix'
         return hashlib.md5(input_str.encode()).hexdigest()
 
 class TextAdder(BaseTextNode):
