@@ -12,7 +12,7 @@ A modular automation and batch processing engine for ComfyUI that leverages LLM/
 ```
 AutoCaption/
 ├── __init__.py                 # Main package initialization
-├── core/                       # Core architecture components (future use)
+├── core/                       # Core architecture components  
 │   ├── __init__.py             # Core package exports  
 │   └── model_proxy.py          # Model proxy and resource management system
 ├── nodes/                      # All node implementations  
@@ -129,7 +129,7 @@ class TextReplacer(BaseTextNode):
 ## Current Limitations & Future Roadmap
 
 ### Phase 2 Requirements (In Progress):
-1. **Model Proxy Architecture**: Shared model instance management with reference counting
+1. **Model Proxy Architecture**: Shared model instance management with load params/hook to loaded model
    - Planning to implement through `core/model_proxy.py` module  
    - Includes ModelProxy class and ModelRegistry for resource tracking
 2. **Backend Adapter Pattern**: Support for multiple LLM/VLM backends beyond LMStudio  
@@ -185,7 +185,7 @@ class TextReplacer(BaseTextNode):
 
 ### Phase 2 - Model Proxy Architecture (In Progress)
 1. Design and specification of `ModelProxy` class to encapsulate model state and configuration  
-2. Implementation plan for `ModelRegistry` with reference counting system  
+2. Implementation plan for `ModelRegistry` with explicit resource management system
 3. Backend adapter pattern design that supports multiple LLM/VLM backends
 4. Refactoring strategy for LMStudioCaptioner to use new architecture instead of direct VRAM management
 
@@ -219,7 +219,7 @@ When implementing the backend adapter pattern:
 - Model setup and inference should both be standardized to the extent possible
 - Future backend integrations will follow a similar adapter pattern
 
-The planned implementation includes proper model proxy management that aligns with ComfyUI's execution model. Loader nodes manage resource loading while inference nodes handle reference counting for shared models, ensuring efficient memory usage in workflow contexts.
+The planned implementation includes proper model proxy management that aligns with ComfyUI's execution model. Loader nodes manage resource loading while inference nodes handle explicit unloading control, ensuring efficient memory usage in workflow contexts.
 
 ### Resource Management Logic (ComfyUI Context)
 Based on detailed ComfyUI behavior analysis:
@@ -232,7 +232,6 @@ Based on detailed ComfyUI behavior analysis:
 
 - **Inference Nodes** (execute multiple times in workflow):
   - Receive existing ModelProxy instances
-  - Increment reference counter when accessed
   - Process input using model resources 
   - Handle unloading behavior based on their own `unload_after_execution` setting:
     - If True: immediately unload after processing 
@@ -251,11 +250,10 @@ The current design follows these key principles:
 - Explicitly determines if a model should be unloaded from VRAM (but may remain in RAM)
 - Separate control mechanism that allows for flexible workflow management
 
-**Reference Counting System**
-- Multiple inference nodes can safely reference same ModelProxy
-- Resource cleanup only occurs when no more references exist or unload is requested
-- Enables shared usage across workflow branches without duplicate loading
-- Enable hooking into existing loaded model in a new workflow: If a model is already loaded with exact identical params, we can reuse it.
+**Explicit Resource Management**
+- No automatic reference counting or cleanup logic is implemented
+- All loading/unloading is explicitly controlled through node parameters, or by ComfyUI's resource management system, when ComfyUI needs the resources.
+- Shared models across loader/inference nodes are handled by the ModelRegistry which manages unique instances based on configuration
 
 This design perfectly aligns with the ComfyUI paradigm where nodes execute once but can be re-executed and shared across workflows. The model proxy system ensures efficient memory usage without aggressive loading/unloading, while respecting user-defined workflow patterns for resource sharing. 
 An important note, is the current implementation in the legacy version, where ComfyUI models are always unloaded prior to the LMS model load. This is the quick fix for a problem where the VRAM could not hold both ComfyUI models and the LMS models at the same time, but we may want to intelligently decide whether we need to unload either (both when LMS models should be used, and when ComfyUI models should be used), depending on the VRAM required by either, and whether all can be held at the same time. So our Unload and vram swap functionality should integrate with the existing ComfyUI memory handlers, so the memory can be allocated/swapped on demand by the underlying logic in ComfyUI execution, and not cause OOM crash.
@@ -263,7 +261,7 @@ An important note, is the current implementation in the legacy version, where Co
 The implementation specifically addresses these requirements:
 - Loader node controls `keepModelInMemory` flag (System RAM caching)  
 - Inference nodes control `unload_after_execution` behavior
-- Shared models across loader/inference node instances through reference counting
+- Shared models across loader/inference node instances through explicit ModelProxy management
 - Proper handling of scenarios where model needs to be kept loaded for multiple inference steps before final unloading
 - Dedicated manual unload flow-through node planned for explicit VRAM management at workflow points
 
