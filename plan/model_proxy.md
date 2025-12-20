@@ -17,7 +17,7 @@ The `ModelProxy` class will encapsulate model state and configuration to support
 - **Modularity**: Minimal coupling between components
 - **Extensibility**: Easy to add new backends later  
 - **Backward Compatibility**: Existing nodes should continue working unchanged
-- **Reference Counting**: Proper resource tracking across multiple node instances using shared models
+- **Reference Counting**: Proper resource tracking across multiple node instances using shared models for workflow optimization
 - **ComfyUI Node Lifecycle Awareness**: Understand that model loading happens at loader node execution time, while unloading occurs when inference nodes execute
 
 ### Critical Clarifications from ComfyUI Behavior:
@@ -39,7 +39,7 @@ The `ModelProxy` class will serve as a central abstraction layer that manages mo
 - Backend type specification (LM Studio server via lmstudio python SDK (current, legacy), OpenAI API protocol, etc.)
 - Configuration parameter storage including backend-specific settings
 - Loading and unloading state tracking for memory management
-- Reference counting mechanism for sharing model instances across nodes
+- Reference counting mechanism for sharing model instances across nodes to enable workflow optimization
 - Resource lifecycle control with distinction between RAM retention and VRAM cleanup
 
 ### 3.2 Class Interface: ModelBackendInterface
@@ -125,7 +125,27 @@ Inference Node C (final) → Decrement reference count to 2
 [Unload only if keep_model_in_memory=False and ref_count=0]
 ```
 
-## 6. Expected Benefits in ComfyUI Context
+## 6. Reference Counting Purpose in ComfyUI Context
+
+The reference counting system serves a specific purpose beyond simple resource cleanup, particularly for workflow optimization:
+
+**Primary Value: Workflow Optimization**
+- **Shared Model Usage**: When multiple inference nodes need to use the same model (e.g., processing images through multiple stages), they can safely share one instance
+- **Avoid Duplicate Loading**: Instead of each node loading the model separately, reference counting ensures only one load operation occurs for shared models 
+- **ComfyUI Integration Benefit**: Works with ComfyUI's existing resource management system where it may swap models between VRAM and RAM based on available resources
+
+**Workflow-Specific Scenarios:**
+1. **Pipeline Stages**: A workflow might have multiple inference nodes processing the same vision model - reference counting ensures shared usage
+2. **Conditional Branching**: Different branches of a workflow that use the same model can safely share references without re-loading
+3. **Memory Management Coordination**: The system coordinates with ComfyUI's memory swapping mechanisms to avoid unnecessary load/unload cycles
+
+**Key Distinction from Simple Cleanup:**
+The reference counting does NOT force immediate unloading when inference nodes finish - it simply tracks how many nodes are actively using the model. The actual VRAM management decisions (when to unload) remain controlled by:
+- `unload_after_execution` flags on individual inference nodes
+- ComfyUI's built-in memory swapping behavior based on available resources  
+- Manual unload control via dedicated node when needed
+
+## 7. Expected Benefits in ComfyUI Context
 
 1. **Improved Resource Management**: Automatic loading/unloading based on references instead of manual intervention
 2. **Shared Model Instances**: Multiple inference nodes can safely use same model without duplicate loads  
@@ -133,7 +153,7 @@ Inference Node C (final) → Decrement reference count to 2
 4. **Cleaner Architecture**: Separation between model logic and resource management
 5. **Better Debugging**: Clear state tracking for debugging memory issues in workflow context
 
-## 7. Risk Mitigation  
+## 8. Risk Mitigation  
 
 1. **Backward Compatibility**: All existing workflows must continue working unchanged  
 2. **Reference Counting Bugs**: Thorough testing needed to prevent memory leaks or premature unloads
@@ -141,7 +161,7 @@ Inference Node C (final) → Decrement reference count to 2
 4. **Error Handling**: Robust error handling for backend failures or model loading issues
 5. **Memory Management**: Proper coordination between ComfyUI's model management and backend-specific unloading
 
-## 8. Key Implementation Notes
+## 9. Key Implementation Notes
 
 ### Configuration Transfer:
 - Loader nodes forward config parameters (seed, keepModelInMemory) to inference nodes 
@@ -152,6 +172,6 @@ Inference Node C (final) → Decrement reference count to 2
 - Inference node controls `unload_after_execution` behavior (True/False)
 - This determines if model should be immediately unloaded after this execution  
 - If False, model stays available for subsequent inference steps in the workflow
-- Reference counting ensures proper unloading only when no more dependent nodes exist
+- Reference counting ensures proper coordination with ComfyUI's memory management system
 
-Importantly, the approach should aligns with ComfyUI's workflow semantics where nodes execute once but can be re-executed with different inputs, while maintaining efficient resource usage through shared references. ComfyUI also keeps node states, so each node does not need to trigger again for the next job, if there are no changes to the node (node inputs or the node settings).
+Importantly, the approach aligns with ComfyUI's workflow semantics where nodes execute once but can be re-executed with different inputs, while maintaining efficient resource usage through shared references. ComfyUI also keeps node states, so each node does not need to trigger again for the next job, if there are no changes to the node (node inputs or the node settings).
