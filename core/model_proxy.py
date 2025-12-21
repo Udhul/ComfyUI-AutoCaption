@@ -35,25 +35,44 @@ class ModelProxy:
         self.config = config or {}
         self._model_instance = None  # Actual backend-specific model instance  
         self._is_loaded = False      # Track if model is currently loaded in memory
+        self._backend_client = None  # Backend client for this proxy
         
     @property  
     def is_loaded(self) -> bool:
         """Check if model is currently loaded"""
         return self._is_loaded
     
-    def load_model(self, backend_client: Optional[object] = None) -> object:
+    @property
+    def backend_client(self):
+        """Get the backend client associated with this proxy"""
+        return self._backend_client
+        
+    @backend_client.setter
+    def backend_client(self, client):
+        """Set the backend client for this proxy"""
+        self._backend_client = client
+    
+    def load_model(self, **kwargs) -> object:
         """
-        Load the model into memory using specified backend client.
+        Load the model into memory.
         In ComfyUI context: should be called by loader node at execution time.
         
         Args:
-            backend_client (object): Backend-specific client instance
+            **kwargs: Additional arguments passed during load
             
         Returns:
             object: The loaded model instance
         """
-        # This method will be implemented in concrete backend classes
-        raise NotImplementedError("Subclasses must implement load_model")
+        if self._is_loaded:
+            # If already loaded, return existing instance
+            return self._model_instance
+            
+        try:
+            # This method will be implemented in concrete backend classes
+            # For now, we'll raise NotImplementedError to indicate this is abstract behavior
+            raise NotImplementedError("Subclasses must implement load_model")
+        except Exception as e:
+            raise RuntimeError(f"Failed to load model {self.model_name}: {str(e)}")
     
     def unload_model(self, force_unload: bool = False) -> None:
         """
@@ -63,8 +82,14 @@ class ModelProxy:
         Args:
             force_unload (bool): Force unload even if not explicitly requested
         """
-        # Implementation will be in concrete backend classes  
-        raise NotImplementedError("Subclasses must implement unload_model")
+        if not self._is_loaded:
+            return
+            
+        try:
+            # This will be implemented in concrete backend classes  
+            raise NotImplementedError("Subclasses must implement unload_model")
+        except Exception as e:
+            raise RuntimeError(f"Failed to unload model {self.model_name}: {str(e)}")
     
     def get_model_instance(self) -> object:
         """Get the actual loaded model instance"""
@@ -88,6 +113,11 @@ class ModelProxy:
         # Create a hash of the configuration to distinguish between instances  
         config_str = str(sorted(self.config.items()))
         return f"{self.model_name}_{hashlib.md5(config_str.encode()).hexdigest()[:8]}"
+
+    def get_config_hash(self) -> str:
+        """Get hash of current configuration for comparison purposes"""
+        config_str = str(sorted(self.config.items()))
+        return hashlib.md5(config_str.encode()).hexdigest()
 
 
 class ModelRegistry:
@@ -120,6 +150,14 @@ class ModelRegistry:
     def unregister_model(self, model_identifier: str) -> bool:
         """Remove model from registry (returns True if removed successfully)"""
         if model_identifier in self._models:
+            # If the model is loaded, unload it first
+            model = self._models[model_identifier]
+            if model.is_loaded:
+                try:
+                    model.unload_model()
+                except Exception:
+                    pass  # Continue with removal even if unloading failed
+            
             del self._models[model_identifier]
             return True
         return False
@@ -127,3 +165,8 @@ class ModelRegistry:
     def get_active_models(self) -> Dict[str, ModelProxy]:
         """Get dictionary of all currently loaded models"""
         return {identifier: proxy for identifier, proxy in self._models.items() if proxy.is_loaded}
+        
+    def clear_all_models(self):
+        """Clear all registered models and unload any that are loaded"""
+        for model_id in list(self._models.keys()):
+            self.unregister_model(model_id)
