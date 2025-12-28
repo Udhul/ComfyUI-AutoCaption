@@ -19,15 +19,16 @@ app.registerExtension({
 
             // Helper function to render boxes without changing your logic
             const applyTextWidgets = function(node, rawData) {
+                const items = Array.isArray(rawData) ? rawData : [];
                 clearTextWidgets(node);
 
-                if (!rawData || rawData.length === 0) {
+                if (items.length === 0) {
                     node.setDirtyCanvas(true, true);
                     return;
                 }
 
                 // 2. Create a separate box for each item
-                rawData.forEach((item, i) => {
+                items.forEach((item, i) => {
                     const widgetName = `item_${i}`;
 
                     // Create the multiline widget
@@ -43,7 +44,7 @@ app.registerExtension({
 
                     // --- HOVER HINT ---
                     // This shows a native tooltip when hovering over the box
-                    w.inputEl.title = `Source Index: ${i} | Total items: ${rawData.length}`;
+                    w.inputEl.title = `Source Index: ${i} | Total items: ${items.length}`;
 
                     // --- STYLING ---
                     w.inputEl.style.borderLeft = "4px solid #94c5ff";
@@ -61,7 +62,7 @@ app.registerExtension({
                 // 3. Size calculation - FIXED to prioritize manual/cached size and only expand height
                 const minWidth = 100;
                 const widgetHeight = 40;
-                const requiredHeight = Math.max(100, rawData.length * (widgetHeight + 12) + 40);
+                const requiredHeight = Math.max(100, items.length * (widgetHeight + 12) + 40);
 
                 // Retrieve last known manual/stored size from properties to prevent shrinking
                 let targetWidth = node.properties["persistent_width"] || (node.size ? node.size[0] : minWidth);
@@ -82,12 +83,7 @@ app.registerExtension({
                     this.properties["persistent_width"] = size[0];
                     this.properties["persistent_height"] = size[1];
                 }
-                const result = onResize?.apply(this, arguments);
-                const cached = this.properties?.["cached_text"];
-                if (Array.isArray(cached)) {
-                    applyTextWidgets(this, cached);
-                }
-                return result;
+                return onResize?.apply(this, arguments);
             };
 
             // Ensure initialization of properties
@@ -105,9 +101,10 @@ app.registerExtension({
             nodeType.prototype.onExecuted = function (message) {
                 onExecuted?.apply(this, arguments);
 
-                if (message?.text) {
+                if (message?.text !== undefined) {
                     // Check if the new text is identical to what we already have
-                    const newTextJSON = JSON.stringify(message.text);
+                    const newItems = Array.isArray(message.text) ? message.text : [];
+                    const newTextJSON = JSON.stringify(newItems);
                     const oldTextJSON = JSON.stringify(this.properties["cached_text"]);
 
                     if (newTextJSON === oldTextJSON) {
@@ -116,11 +113,8 @@ app.registerExtension({
                     }
 
                     // Save for persistence
-                    this.properties["cached_text"] = message.text;
-                    applyTextWidgets(this, message.text);
-                } else if (this.properties?.["cached_text"]?.length) {
-                    this.properties["cached_text"] = [];
-                    applyTextWidgets(this, []);
+                    this.properties["cached_text"] = newItems;
+                    applyTextWidgets(this, newItems);
                 }
             };
 
