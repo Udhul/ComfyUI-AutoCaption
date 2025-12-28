@@ -314,7 +314,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         )
                         if response is None:
                             logger.info("LMS: Processing interrupted by user.")
-                            return io.NodeOutput(block_execution="Execution interrupted.")
+                            raise model_management.InterruptProcessingException()
                         response.raise_for_status()
                         data = response.json()
                         content = (
@@ -324,15 +324,19 @@ class LMStudioCaptioner(io.ComfyNode):
                         )
                         if model_management.processing_interrupted():
                             logger.info("LMS: Processing interrupted by user.")
-                            return io.NodeOutput(block_execution="Execution interrupted.")
+                            raise model_management.InterruptProcessingException()
                         if not content:
                             raise RuntimeError("Model returned empty content.")
                         results.append(str(content))
                         progress.update_absolute(group_index + 1)
+                    except model_management.InterruptProcessingException:
+                        raise
                     except Exception as exc:
                         logger.error("LMS: Error processing request %s: %s", group_index, exc)
                         raise RuntimeError(f"LM Studio Error: {exc}") from exc
 
+            except model_management.InterruptProcessingException:
+                raise
             except Exception as exc:
                 logger.error("LMS: Fatal error in process_images: %s", exc)
                 raise RuntimeError(f"LM Studio Error: {exc}")
