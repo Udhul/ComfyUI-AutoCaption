@@ -80,7 +80,9 @@ def get_available_vl_models(host: str = "127.0.0.1", port: str | int = 1234) -> 
             model_id = model.get("id")
             if not model_id:
                 continue
-            model_type = model.get("type") or model.get("model_type")
+            model_type = (model.get("type") or model.get("model_type") or "").lower()
+            if model_type not in {"llm", "vlm"}:
+                continue
             state = model.get("state")
             options.append(_format_model_option(model_id, model_type, state))
         if not options:
@@ -253,13 +255,13 @@ class LMStudioCaptioner(io.ComfyNode):
                     inference_mode=inference_mode,
                 )
 
+                if model_type == "llm" and images:
+                    raise RuntimeError(
+                        "Selected model does not support images. Remove image input or choose a VLM."
+                    )
+
                 for group_index, image_group in enumerate(image_groups):
                     try:
-                        if model_type == "llm" and image_group:
-                            raise ValueError(
-                                "Selected model does not support images. "
-                                "Remove image input or choose a VLM."
-                            )
                         messages = cls._build_messages(message, image_group)
                         payload = {
                             "model": model_name,
@@ -372,9 +374,8 @@ class LMStudioCaptioner(io.ComfyNode):
 
 
 def _format_model_option(model_id: str, model_type: str | None, state: str | None) -> str:
-    model_type = model_type or "unknown"
-    prefix = "* " if state == "loaded" else ""
-    return f"{prefix}{model_id} [{model_type}]"
+        model_type = model_type or "unknown"
+        return f"{model_id} [{model_type}]"
 
 
 def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:
@@ -382,8 +383,7 @@ def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:
         return "", None
     if option in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION]:
         return option, None
-    cleaned = option[2:] if option.startswith("* ") else option
-    base, _, meta = cleaned.partition(" [")
+    base, _, meta = option.partition(" [")
     model_type = None
     if meta:
         meta = meta.rstrip("]")
