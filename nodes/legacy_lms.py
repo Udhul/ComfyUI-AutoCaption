@@ -237,6 +237,10 @@ class LMStudioCaptioner(io.ComfyNode):
         save_config_port(port)
 
         model_name, model_type = _extract_model_metadata(model_name)
+        if model_type == "llm" and IMAGE is not None:
+            raise RuntimeError(
+                "Selected model does not support images. Remove image input or choose a VLM."
+            )
 
         if offload_models:
             logger.info(
@@ -254,11 +258,6 @@ class LMStudioCaptioner(io.ComfyNode):
                     images,
                     inference_mode=inference_mode,
                 )
-
-                if model_type == "llm" and images:
-                    raise RuntimeError(
-                        "Selected model does not support images. Remove image input or choose a VLM."
-                    )
 
                 for group_index, image_group in enumerate(image_groups):
                     try:
