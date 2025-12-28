@@ -83,6 +83,7 @@ def save_config_port(port: int) -> None:
 
 NO_CONNECTION_OPTION = "Start LM Studio Server & Refresh"
 NO_VL_MODELS_OPTION = "No Vision Language Models Found"
+OFFLOAD_OPTIONS = ["true", "false", "auto"]
 
 
 def get_available_vl_models(port: str | int = 1234) -> list[str]:
@@ -122,12 +123,13 @@ class LMStudioCaptioner(io.ComfyNode):
             category="autocaption/legacy",
             description=(
                 "Captions images using Vision-Language Models (VLM) via LM Studio. "
-                "Processes batches of images and returns a list of text descriptions."
+                "Supports multiple images per request or text-only prompts."
             ),
             inputs=[
                 io.Image.Input(
                     "image",
                     tooltip="The input image(s) to be analyzed by the vision-language model.",
+                    optional=True,
                 ),
                 io.Combo.Input(
                     "model_name",
@@ -174,6 +176,15 @@ class LMStudioCaptioner(io.ComfyNode):
                     max=65535,
                     tooltip="The local port where the LM Studio server is running (default is 1234).",
                 ),
+                io.Combo.Input(
+                    "offload_models",
+                    options=OFFLOAD_OPTIONS,
+                    default="true",
+                    tooltip=(
+                        "Controls whether to offload ComfyUI models from VRAM during LM Studio inference. "
+                        "Auto uses ComfyUI memory info to decide."
+                    ),
+                ),
             ],
             outputs=[
                 io.String.Output("captions"),
@@ -191,30 +202,44 @@ class LMStudioCaptioner(io.ComfyNode):
     def validate_inputs(cls, **kwargs):
         model_name = kwargs.get("model_name")
         port = kwargs.get("port")
+        message = kwargs.get("message") or ""
+        image = kwargs.get("image")
         if model_name in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
             return (
                 f"LM Studio integration not ready on port {port}. "
                 "Check if LM Studio is running and has VL models downloaded."
             )
+        if not message.strip() and image is None:
+            return "Provide at least one image or a non-empty message."
         return True
 
     @classmethod
-    def execute(cls, image, model_name, message, temperature, seed, port) -> io.NodeOutput:
+    def execute(
+        cls,
+        image,
+        model_name,
+        message,
+        temperature,
+        seed,
+        port,
+        offload_models,
+    ) -> io.NodeOutput:
         save_config_port(port)
 
-        logger.info(
-            "LMS: Offloading ComfyUI models from VRAM to RAM to make space for VL model."
-        )
-        model_management.unload_all_models()
+        if cls._should_offload_models(offload_models):
+            logger.info(
+                "LMS: Offloading ComfyUI models from VRAM to RAM to make space for VL model."
+            )
+            model_management.unload_all_models()
 
         results = []
         model = None
         client = get_lms_client(port)
         temp_dir = folder_paths.get_temp_directory()
+        images = cls._normalize_images(image)
 
         with silence_lms_logs():
             try:
-                batch_size = image.shape[0]
                 if seed == -1:
                     seed = randint(0, 1_000_000_000)
 
@@ -226,32 +251,35 @@ class LMStudioCaptioner(io.ComfyNode):
 
                 model = client.llm.model(model_name, config=model_config)
 
-                for i in range(batch_size):
-                    temp_file_path = None
-                    try:
-                        pil_img = cls.tensor_to_pil(image[i])
+                temp_file_paths = []
+                try:
+                    image_handles = []
+                    for image_tensor in images:
+                        pil_img = cls.tensor_to_pil(image_tensor)
                         file_name = f"lms_vlm_temp_{uuid.uuid4()}.png"
                         temp_file_path = os.path.join(temp_dir, file_name)
                         pil_img.save(temp_file_path, format="PNG")
+                        temp_file_paths.append(temp_file_path)
+                        image_handles.append(prepare_image(temp_file_path))
 
-                        image_handle = prepare_image(temp_file_path)
+                    chat = Chat()
+                    if image_handles:
+                        chat.add_user_message(message, images=image_handles)
+                    else:
+                        chat.add_user_message(message)
 
-                        chat = Chat()
-                        chat.add_user_message(message, images=[image_handle])
+                    prediction_config = {"temperature": temperature}
+                    response = model.respond(chat, config=prediction_config)
 
-                        prediction_config = {"temperature": temperature}
-
-                        response = model.respond(chat, config=prediction_config)
-
-                        if response and hasattr(response, "content"):
-                            results.append(str(response.content))
-                        else:
-                            results.append("Error: Model returned empty content")
-
-                    except Exception as exc:
-                        logger.error("LMS: Error processing image %s: %s", i, exc)
-                        results.append(f"Error: {exc}")
-                    finally:
+                    if response and hasattr(response, "content"):
+                        results.append(str(response.content))
+                    else:
+                        results.append("Error: Model returned empty content")
+                except Exception as exc:
+                    logger.error("LMS: Error processing request: %s", exc)
+                    results.append(f"Error: {exc}")
+                finally:
+                    for temp_file_path in temp_file_paths:
                         if temp_file_path and os.path.exists(temp_file_path):
                             try:
                                 os.remove(temp_file_path)
@@ -273,3 +301,35 @@ class LMStudioCaptioner(io.ComfyNode):
             raise RuntimeError("LMS: Process finished but returned no results. Check LM Studio logs.")
 
         return io.NodeOutput(results)
+
+    @classmethod
+    def _normalize_images(cls, image):
+        if image is None:
+            return []
+        if isinstance(image, list):
+            images = []
+            for item in image:
+                images.extend(cls._normalize_images(item))
+            return images
+        if hasattr(image, "shape") and len(image.shape) == 4:
+            return [image[i] for i in range(image.shape[0])]
+        return [image]
+
+    @classmethod
+    def _should_offload_models(cls, mode: str) -> bool:
+        if mode == "false":
+            return False
+        if mode == "true":
+            return True
+        free_memory_fn = getattr(model_management, "get_free_memory", None)
+        total_memory_fn = getattr(model_management, "get_total_memory", None)
+        if callable(free_memory_fn):
+            try:
+                free_mem = free_memory_fn()
+                total_mem = total_memory_fn() if callable(total_memory_fn) else None
+                if total_mem:
+                    return free_mem < total_mem * 0.2
+                return free_mem < 2 * 1024**3
+            except Exception:
+                return True
+        return True
