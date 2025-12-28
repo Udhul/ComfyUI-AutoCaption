@@ -287,6 +287,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
         with silence_lms_logs():
             try:
+                model_management.throw_exception_if_processing_interrupted()
                 image_groups = cls._build_image_groups(
                     images,
                     inference_mode=inference_mode,
@@ -294,6 +295,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
                 for group_index, image_group in enumerate(image_groups):
                     try:
+                        model_management.throw_exception_if_processing_interrupted()
                         messages = cls._build_messages(message, image_group)
                         payload = {
                             "model": model_name,
@@ -313,6 +315,7 @@ class LMStudioCaptioner(io.ComfyNode):
                             .get("message", {})
                             .get("content")
                         )
+                        model_management.throw_exception_if_processing_interrupted()
                         if not content:
                             raise RuntimeError("Model returned empty content.")
                         results.append(str(content))
@@ -321,6 +324,9 @@ class LMStudioCaptioner(io.ComfyNode):
                         logger.error("LMS: Error processing request %s: %s", group_index, exc)
                         raise RuntimeError(f"LM Studio Error: {exc}") from exc
 
+            except model_management.InterruptProcessingException:
+                logger.info("LMS: Processing interrupted by user.")
+                return io.NodeOutput([])
             except Exception as exc:
                 logger.error("LMS: Fatal error in process_images: %s", exc)
                 raise RuntimeError(f"LM Studio Error: {exc}")
