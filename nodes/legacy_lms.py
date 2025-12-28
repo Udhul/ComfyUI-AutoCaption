@@ -102,7 +102,7 @@ class LMStudioCaptioner(io.ComfyNode):
             ),
             inputs=[
                 io.Image.Input(
-                    "image",
+                    "IMAGE",
                     tooltip="The input image(s) to be analyzed by the vision-language model.",
                     optional=True,
                 ),
@@ -170,17 +170,7 @@ class LMStudioCaptioner(io.ComfyNode):
                     default="per_image",
                     tooltip=(
                         "Choose how to dispatch requests: per_image runs once per image; "
-                        "grouped sends multiple images in a single request."
-                    ),
-                ),
-                io.Int.Input(
-                    "images_per_request",
-                    default=0,
-                    min=0,
-                    max=128,
-                    tooltip=(
-                        "When inference_mode is grouped, controls how many images are sent per request. "
-                        "Use 0 to send all images in one request."
+                        "grouped sends all images in a single request."
                     ),
                 ),
                 io.Combo.Input(
@@ -211,7 +201,7 @@ class LMStudioCaptioner(io.ComfyNode):
         port = kwargs.get("port")
         host = (kwargs.get("host") or "").strip()
         message = kwargs.get("message") or ""
-        image = kwargs.get("image")
+        image = kwargs.get("IMAGE")
         if not host:
             return "Host must be provided."
         if model_name in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
@@ -219,8 +209,6 @@ class LMStudioCaptioner(io.ComfyNode):
                 f"LM Studio integration not ready on port {port}. "
                 "Check if LM Studio is running and has VL models downloaded."
             )
-        if kwargs.get("images_per_request", 0) < 0:
-            return "images_per_request must be 0 or greater."
         if not message.strip() and image is None:
             return "Provide at least one image or a non-empty message."
         return True
@@ -228,7 +216,6 @@ class LMStudioCaptioner(io.ComfyNode):
     @classmethod
     def execute(
         cls,
-        image,
         model_name,
         message,
         temperature,
@@ -237,8 +224,8 @@ class LMStudioCaptioner(io.ComfyNode):
         host,
         unload_model,
         inference_mode,
-        images_per_request,
         offload_models,
+        IMAGE=None,
     ) -> io.NodeOutput:
         save_config_port(port)
 
@@ -250,7 +237,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
         results = []
         base_url = _get_base_url(host, port)
-        images = cls._normalize_images(image)
+        images = cls._normalize_images(IMAGE)
 
         with silence_lms_logs():
             try:
@@ -260,7 +247,6 @@ class LMStudioCaptioner(io.ComfyNode):
                 image_groups = cls._build_image_groups(
                     images,
                     inference_mode=inference_mode,
-                    images_per_request=images_per_request,
                 )
 
                 for group_index, image_group in enumerate(image_groups):
@@ -271,8 +257,6 @@ class LMStudioCaptioner(io.ComfyNode):
                             "messages": messages,
                             "temperature": temperature,
                         }
-                        if seed is not None:
-                            payload["seed"] = seed
                         response = requests.post(
                             f"{base_url}/chat/completions",
                             json=payload,
@@ -340,17 +324,12 @@ class LMStudioCaptioner(io.ComfyNode):
         return [image]
 
     @classmethod
-    def _build_image_groups(cls, images, inference_mode: str, images_per_request: int):
+    def _build_image_groups(cls, images, inference_mode: str):
         if not images:
             return [[]]
         if inference_mode == "per_image":
             return [[image] for image in images]
-        if images_per_request <= 0:
-            return [images]
-        return [
-            images[i : i + images_per_request]
-            for i in range(0, len(images), images_per_request)
-        ]
+        return [images]
 
     @classmethod
     def _unload_model(cls, base_url: str, model_name: str) -> None:
