@@ -189,7 +189,7 @@ class LMStudioCaptioner(io.ComfyNode):
                 ),
             ],
             outputs=[
-                io.String.Output("captions"),
+                io.String.Output("captions", is_output_list=True),
             ],
             not_idempotent=True,
         )

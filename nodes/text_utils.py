@@ -29,7 +29,7 @@ class TextAdder(io.ComfyNode):
                 io.String.Input("postfix", multiline=True, default=""),
             ],
             outputs=[
-                io.String.Output("result"),
+                io.String.Output("result", is_output_list=True),
             ],
             is_input_list=True,
         )
@@ -63,7 +63,7 @@ class TextReplacer(io.ComfyNode):
                 io.String.Input("replace", multiline=True, default=""),
             ],
             outputs=[
-                io.String.Output("result"),
+                io.String.Output("result", is_output_list=True),
             ],
             is_input_list=True,
         )
@@ -140,3 +140,45 @@ class ShowText(io.ComfyNode):
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
         return _hash_inputs(kwargs.get("text"), kwargs.get("index"))
+
+
+class TextJoiner(io.ComfyNode):
+    """Join a list of text strings into one string."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="AutoCaptionTextJoiner",
+            display_name="Text Joiner",
+            category="autocaption/text",
+            description="Joins multiple text strings into a single string.",
+            inputs=[
+                io.String.Input("texts", tooltip="The list of text strings to join."),
+                io.String.Input(
+                    "separator",
+                    multiline=True,
+                    default="\\n",
+                    tooltip="Separator string to place between each item.",
+                ),
+            ],
+            outputs=[
+                io.String.Output("text"),
+            ],
+            is_input_list=True,
+        )
+
+    @classmethod
+    def execute(cls, texts, separator) -> io.NodeOutput:
+        sep_value = separator[0] if isinstance(separator, list) else separator
+        items = []
+        for item in _normalize_list(texts):
+            if isinstance(item, list):
+                items.extend(item)
+            else:
+                items.append(item)
+        joined = sep_value.join(items)
+        return io.NodeOutput(joined)
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return _hash_inputs(kwargs.get("texts"), kwargs.get("separator"))

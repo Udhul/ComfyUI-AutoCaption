@@ -1,6 +1,6 @@
 from comfy_api.latest import ComfyExtension, io
 
-from .nodes.text_utils import TextAdder, TextReplacer, ShowText
+from .nodes.text_utils import TextAdder, TextJoiner, TextReplacer, ShowText
 from .nodes.inference import Inference
 from .nodes.legacy_lms import LMStudioCaptioner
 from .nodes.utils import PrintText, ListItemSelector
@@ -12,6 +12,7 @@ class AutoCaptionExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
         return [
             TextAdder,
+            TextJoiner,
             TextReplacer,
             ShowText,
             Inference,
