@@ -1,25 +1,22 @@
+import base64
 import configparser
 import logging
 import os
-import uuid
 from contextlib import contextmanager
+from io import BytesIO
 from random import randint
 import atexit
 
 import numpy as np
 from PIL import Image
-import folder_paths
 import comfy.model_management as model_management
-from lmstudio import Client, Chat, prepare_image
+import requests
 
 from comfy_api.latest import io
 
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lms_config.ini")
-
-_LMS_CLIENT_INSTANCE = None
-
 
 @contextmanager
 def silence_lms_logs(level=logging.CRITICAL):
@@ -31,29 +28,13 @@ def silence_lms_logs(level=logging.CRITICAL):
         logging.disable(previous_level)
 
 
-def get_lms_client(port):
-    global _LMS_CLIENT_INSTANCE
-    if _LMS_CLIENT_INSTANCE is None:
-        logger.info("LMS: Creating singleton client on port %s", port)
-        with silence_lms_logs():
-            _LMS_CLIENT_INSTANCE = Client(api_host=f"127.0.0.1:{port}")
-    return _LMS_CLIENT_INSTANCE
+def _get_base_url(port: int | str) -> str:
+    return f"http://127.0.0.1:{port}/v1"
 
 
-def cleanup_lms_client():
-    """Close the global LM Studio client on shutdown."""
-    global _LMS_CLIENT_INSTANCE
-    if _LMS_CLIENT_INSTANCE is not None:
-        try:
-            with silence_lms_logs():
-                _LMS_CLIENT_INSTANCE.close()
-        except Exception:
-            pass
-        _LMS_CLIENT_INSTANCE = None
-    logger.info("LM Studio Client Closed")
-
-
-atexit.register(cleanup_lms_client)
+@atexit.register
+def _log_shutdown():
+    logger.info("LM Studio client shutdown.")
 
 
 def get_config_port() -> int:
@@ -90,23 +71,16 @@ INFERENCE_MODES = ["per_image", "grouped"]
 def get_available_vl_models(port: str | int = 1234) -> list[str]:
     """Get available vision language models. Return list of strings."""
     try:
-        client = get_lms_client(port)
-        with silence_lms_logs():
-            available_models = client.list_downloaded_models()
-        vl_model_names = []
-
-        for model in available_models:
-            if hasattr(model, "info") and getattr(model.info, "vision", False):
-                try:
-                    vl_model_names.append(model.info.model_key)
-                except Exception:
-                    continue
-
-        if not vl_model_names:
+        base_url = _get_base_url(port)
+        response = requests.get(f"{base_url}/models", timeout=5)
+        response.raise_for_status()
+        payload = response.json()
+        model_ids = [model.get("id") for model in payload.get("data", []) if model.get("id")]
+        if not model_ids:
             return [NO_VL_MODELS_OPTION]
-        return vl_model_names
+        return model_ids
     except Exception as exc:
-        logger.error("LM Studio SDK Connection Error on port %s: %s", port, exc)
+        logger.error("LM Studio connection error on port %s: %s", port, exc)
         return [NO_CONNECTION_OPTION]
 
 
@@ -257,23 +231,13 @@ class LMStudioCaptioner(io.ComfyNode):
             model_management.unload_all_models()
 
         results = []
-        model = None
-        client = get_lms_client(port)
-        temp_dir = folder_paths.get_temp_directory()
+        base_url = _get_base_url(port)
         images = cls._normalize_images(image)
 
         with silence_lms_logs():
             try:
                 if seed == -1:
                     seed = randint(0, 1_000_000_000)
-
-                keep_model_in_ram = True
-                model_config = {
-                    "seed": seed,
-                    "keepModelInMemory": keep_model_in_ram,
-                }
-
-                model = client.llm.model(model_name, config=model_config)
 
                 image_groups = cls._build_image_groups(
                     images,
@@ -282,56 +246,63 @@ class LMStudioCaptioner(io.ComfyNode):
                 )
 
                 for group_index, image_group in enumerate(image_groups):
-                    temp_file_paths = []
                     try:
-                        image_handles = []
-                        for image_tensor in image_group:
-                            pil_img = cls.tensor_to_pil(image_tensor)
-                            file_name = f"lms_vlm_temp_{uuid.uuid4()}.png"
-                            temp_file_path = os.path.join(temp_dir, file_name)
-                            pil_img.save(temp_file_path, format="PNG")
-                            temp_file_paths.append(temp_file_path)
-                            image_handles.append(prepare_image(temp_file_path))
-
-                        chat = Chat()
-                        if image_handles:
-                            chat.add_user_message(message, images=image_handles)
-                        else:
-                            chat.add_user_message(message)
-
-                        prediction_config = {"temperature": temperature}
-                        response = model.respond(chat, config=prediction_config)
-
-                        if response and hasattr(response, "content"):
-                            results.append(str(response.content))
+                        messages = cls._build_messages(message, image_group)
+                        payload = {
+                            "model": model_name,
+                            "messages": messages,
+                            "temperature": temperature,
+                        }
+                        if seed is not None:
+                            payload["seed"] = seed
+                        response = requests.post(
+                            f"{base_url}/chat/completions",
+                            json=payload,
+                            timeout=120,
+                        )
+                        response.raise_for_status()
+                        data = response.json()
+                        content = (
+                            data.get("choices", [{}])[0]
+                            .get("message", {})
+                            .get("content")
+                        )
+                        if content:
+                            results.append(str(content))
                         else:
                             results.append("Error: Model returned empty content")
                     except Exception as exc:
                         logger.error("LMS: Error processing request %s: %s", group_index, exc)
                         results.append(f"Error: {exc}")
-                    finally:
-                        for temp_file_path in temp_file_paths:
-                            if temp_file_path and os.path.exists(temp_file_path):
-                                try:
-                                    os.remove(temp_file_path)
-                                except Exception as exc:
-                                    logger.warning("LMS: Could not remove temp file: %s", exc)
 
             except Exception as exc:
                 logger.error("LMS: Fatal error in process_images: %s", exc)
                 raise RuntimeError(f"LM Studio Error: {exc}")
-            finally:
-                if model is not None:
-                    try:
-                        logger.info("LMS: Unloading %s from VRAM...", model_name)
-                        model.unload()
-                    except Exception as exc:
-                        logger.warning("LMS: Failed to unload model: %s", exc)
 
         if not results:
             raise RuntimeError("LMS: Process finished but returned no results. Check LM Studio logs.")
 
         return io.NodeOutput(results)
+
+    @classmethod
+    def _build_messages(cls, message: str, image_group):
+        content = []
+        if message and message.strip():
+            content.append({"type": "text", "text": message})
+        for image_tensor in image_group:
+            data_uri = cls._tensor_to_data_uri(image_tensor)
+            content.append({"type": "image_url", "image_url": {"url": data_uri}})
+        if not content:
+            content.append({"type": "text", "text": ""})
+        return [{"role": "user", "content": content}]
+
+    @classmethod
+    def _tensor_to_data_uri(cls, image_tensor) -> str:
+        pil_img = cls.tensor_to_pil(image_tensor)
+        buffer = BytesIO()
+        pil_img.save(buffer, format="PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
+        return f"data:image/png;base64,{encoded}"
 
     @classmethod
     def _normalize_images(cls, image):
