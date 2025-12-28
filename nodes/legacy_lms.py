@@ -17,6 +17,7 @@ from comfy_api.latest import io
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lms_config.ini")
+_LMS_CLIENT_INSTANCE = None
 
 @contextmanager
 def silence_lms_logs(level=logging.CRITICAL):
@@ -32,9 +33,29 @@ def _get_base_url(host: str, port: int | str) -> str:
     return f"http://{host}:{port}/api/v0"
 
 
-@atexit.register
-def _log_shutdown():
-    logger.info("LM Studio client shutdown.")
+def get_lms_client(host: str, port: int):
+    global _LMS_CLIENT_INSTANCE
+    if _LMS_CLIENT_INSTANCE is None:
+        from lmstudio import Client
+        with silence_lms_logs():
+            _LMS_CLIENT_INSTANCE = Client(api_host=f"{host}:{port}")
+    return _LMS_CLIENT_INSTANCE
+
+
+def cleanup_lms_client():
+    """Close the global LM Studio client on shutdown."""
+    global _LMS_CLIENT_INSTANCE
+    if _LMS_CLIENT_INSTANCE is None:
+        return
+    try:
+        with silence_lms_logs():
+            _LMS_CLIENT_INSTANCE.close()
+    except Exception:
+        pass
+    _LMS_CLIENT_INSTANCE = None
+
+
+atexit.register(cleanup_lms_client)
 
 
 def get_config_port() -> int:
@@ -347,13 +368,9 @@ class LMStudioCaptioner(io.ComfyNode):
             logger.info("LMS: Skipping unload for remote host.")
             return
         try:
-            from lmstudio import Client
-        except Exception as exc:
-            logger.warning("LMS: SDK unavailable for unload fallback: %s", exc)
-            return
-        try:
-            client = Client(api_host=f"{host}:{port}")
-            client.llm.model(model_name).unload()
+            client = get_lms_client(host, port)
+            with silence_lms_logs():
+                client.llm.model(model_name).unload()
             logger.info("LMS: Unloaded model %s via SDK fallback.", model_name)
         except Exception as exc:
             logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
