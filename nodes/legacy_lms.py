@@ -205,7 +205,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def validate_inputs(cls, **kwargs):
-        model_name = _extract_model_id(kwargs.get("model_name"))
+        model_name, model_type = _extract_model_metadata(kwargs.get("model_name"))
         port = kwargs.get("port")
         host = (kwargs.get("host") or "").strip()
         message = kwargs.get("message") or ""
@@ -217,6 +217,8 @@ class LMStudioCaptioner(io.ComfyNode):
                 f"LM Studio integration not ready on port {port}. "
                 "Check if LM Studio is running and has VL models downloaded."
             )
+        if model_type == "llm" and image is not None:
+            return "Selected model does not support images. Remove image input or choose a VLM."
         if not message.strip() and image is None:
             return "Provide at least one image or a non-empty message."
         return True
@@ -237,7 +239,7 @@ class LMStudioCaptioner(io.ComfyNode):
     ) -> io.NodeOutput:
         save_config_port(port)
 
-        model_name = _extract_model_id(model_name)
+        model_name, model_type = _extract_model_metadata(model_name)
 
         if cls._should_offload_models(offload_models):
             logger.info(
@@ -261,6 +263,11 @@ class LMStudioCaptioner(io.ComfyNode):
 
                 for group_index, image_group in enumerate(image_groups):
                     try:
+                        if model_type == "llm" and image_group:
+                            raise ValueError(
+                                "Selected model does not support images. "
+                                "Remove image input or choose a VLM."
+                            )
                         messages = cls._build_messages(message, image_group)
                         payload = {
                             "model": model_name,
@@ -358,21 +365,6 @@ class LMStudioCaptioner(io.ComfyNode):
         except Exception as exc:
             logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
 
-
-def _format_model_option(model_id: str, model_type: str | None, state: str | None) -> str:
-    details = [value for value in (model_type, state) if value]
-    if details:
-        return f"{model_id} [{', '.join(details)}]"
-    return model_id
-
-
-def _extract_model_id(option: str | None) -> str:
-    if not option:
-        return ""
-    if option in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION]:
-        return option
-    return option.split(" [", 1)[0]
-
     @classmethod
     def _should_offload_models(cls, mode: str) -> bool:
         if mode == "false":
@@ -391,3 +383,26 @@ def _extract_model_id(option: str | None) -> str:
             except Exception:
                 return True
         return True
+
+
+def _format_model_option(model_id: str, model_type: str | None, state: str | None) -> str:
+    model_type = model_type or "unknown"
+    state_label = state or "unknown"
+    if state_label == "loaded":
+        state_label = "loaded*"
+    return f"{model_id} [{model_type}, {state_label}]"
+
+
+def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:
+    if not option:
+        return "", None
+    if option in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION]:
+        return option, None
+    base, _, meta = option.partition(" [")
+    model_type = None
+    if meta:
+        meta = meta.rstrip("]")
+        parts = [part.strip() for part in meta.split(",")]
+        if parts:
+            model_type = parts[0] or None
+    return base, model_type
