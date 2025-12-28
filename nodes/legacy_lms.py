@@ -10,6 +10,7 @@ import atexit
 import numpy as np
 from PIL import Image
 import comfy.model_management as model_management
+import comfy.utils as comfy_utils
 import requests
 
 from comfy_api.latest import io
@@ -217,6 +218,7 @@ class LMStudioCaptioner(io.ComfyNode):
             outputs=[
                 io.String.Output("captions", is_output_list=True),
             ],
+            hidden=[io.Hidden.unique_id],
             not_idempotent=True,
         )
 
@@ -258,6 +260,7 @@ class LMStudioCaptioner(io.ComfyNode):
         unload_model,
         offload_models,
         inference_mode,
+        unique_id=None,
         IMAGE=None,
     ) -> io.NodeOutput:
         save_config_settings(host, port)
@@ -277,6 +280,10 @@ class LMStudioCaptioner(io.ComfyNode):
         results = []
         base_url = _get_base_url(host, port)
         images = cls._normalize_images(IMAGE)
+        total_steps = 1
+        if inference_mode == "per_image" and images:
+            total_steps = len(images)
+        progress = comfy_utils.ProgressBar(total_steps, node_id=unique_id)
 
         with silence_lms_logs():
             try:
@@ -309,6 +316,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         if not content:
                             raise RuntimeError("Model returned empty content.")
                         results.append(str(content))
+                        progress.update_absolute(group_index + 1)
                     except Exception as exc:
                         logger.error("LMS: Error processing request %s: %s", group_index, exc)
                         raise RuntimeError(f"LM Studio Error: {exc}") from exc
