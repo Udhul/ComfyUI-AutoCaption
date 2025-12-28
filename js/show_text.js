@@ -10,7 +10,7 @@ app.registerExtension({
                 if (!node.widgets) {
                     return;
                 }
-                if (node.id != null) {
+                if (node?.id != null) {
                     document
                         .querySelectorAll(`[data-autocaption-node="${node.id}"]`)
                         .forEach((el) => el.remove());
@@ -22,14 +22,11 @@ app.registerExtension({
                     }
                 }
                 node.widgets = originalWidgets.filter(w => !(w?.name && w.name.startsWith("item_")));
-                if (node.widgets_values) {
+                if (Array.isArray(node.widgets_values)) {
                     node.widgets_values = node.widgets_values.filter((_, idx) => {
                         const widget = originalWidgets[idx];
                         return !(widget?.name && widget.name.startsWith("item_"));
                     });
-                    if (node.widgets_values.length !== node.widgets.length) {
-                        node.widgets_values = node.widgets.map((widget) => widget?.value);
-                    }
                 }
             };
 
@@ -53,7 +50,9 @@ app.registerExtension({
                     w.inputEl.readOnly = true;
                     w.value = item;
                     w.serialize = false;
-                    w.inputEl.dataset.autocaptionNode = node.id;
+                    if (node?.id != null) {
+                        w.inputEl.dataset.autocaptionNode = node.id;
+                    }
                     
                     // --- HOVER HINT ---
                     // This shows a native tooltip when hovering over the box
