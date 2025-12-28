@@ -13,6 +13,7 @@ from PIL import Image
 import comfy.model_management as model_management
 import comfy.utils as comfy_utils
 import requests
+from comfy_execution.graph_utils import ExecutionBlocker
 
 from comfy_api.latest import io
 
@@ -310,7 +311,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         )
                         if response is None:
                             logger.info("LMS: Processing interrupted by user.")
-                            return io.NodeOutput([])
+                            return ExecutionBlocker("Execution interrupted.")
                         response.raise_for_status()
                         data = response.json()
                         content = (
@@ -329,7 +330,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
             except model_management.InterruptProcessingException:
                 logger.info("LMS: Processing interrupted by user.")
-                return io.NodeOutput([])
+                return ExecutionBlocker("Execution interrupted.")
             except Exception as exc:
                 logger.error("LMS: Fatal error in process_images: %s", exc)
                 raise RuntimeError(f"LM Studio Error: {exc}")
