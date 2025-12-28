@@ -288,15 +288,19 @@ class LMStudioCaptioner(io.ComfyNode):
 
         with silence_lms_logs():
             try:
-                model_management.throw_exception_if_processing_interrupted()
                 image_groups = cls._build_image_groups(
                     images,
                     inference_mode=inference_mode,
                 )
+                if model_management.processing_interrupted():
+                    logger.info("LMS: Processing interrupted by user.")
+                    return io.NodeOutput(block_execution="Execution interrupted.")
 
                 for group_index, image_group in enumerate(image_groups):
                     try:
-                        model_management.throw_exception_if_processing_interrupted()
+                        if model_management.processing_interrupted():
+                            logger.info("LMS: Processing interrupted by user.")
+                            return io.NodeOutput(block_execution="Execution interrupted.")
                         messages = cls._build_messages(message, image_group)
                         payload = {
                             "model": model_name,
@@ -310,7 +314,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         )
                         if response is None:
                             logger.info("LMS: Processing interrupted by user.")
-                            raise model_management.InterruptProcessingException()
+                            return io.NodeOutput(block_execution="Execution interrupted.")
                         response.raise_for_status()
                         data = response.json()
                         content = (
@@ -318,7 +322,9 @@ class LMStudioCaptioner(io.ComfyNode):
                             .get("message", {})
                             .get("content")
                         )
-                        model_management.throw_exception_if_processing_interrupted()
+                        if model_management.processing_interrupted():
+                            logger.info("LMS: Processing interrupted by user.")
+                            return io.NodeOutput(block_execution="Execution interrupted.")
                         if not content:
                             raise RuntimeError("Model returned empty content.")
                         results.append(str(content))
