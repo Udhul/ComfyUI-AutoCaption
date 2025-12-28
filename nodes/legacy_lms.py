@@ -28,8 +28,8 @@ def silence_lms_logs(level=logging.CRITICAL):
         logging.disable(previous_level)
 
 
-def _get_base_url(port: int | str) -> str:
-    return f"http://127.0.0.1:{port}/v1"
+def _get_base_url(host: str, port: int | str) -> str:
+    return f"http://{host}:{port}/v1"
 
 
 @atexit.register
@@ -68,10 +68,10 @@ OFFLOAD_OPTIONS = ["true", "false", "auto"]
 INFERENCE_MODES = ["per_image", "grouped"]
 
 
-def get_available_vl_models(port: str | int = 1234) -> list[str]:
+def get_available_vl_models(host: str = "127.0.0.1", port: str | int = 1234) -> list[str]:
     """Get available vision language models. Return list of strings."""
     try:
-        base_url = _get_base_url(port)
+        base_url = _get_base_url(host, port)
         response = requests.get(f"{base_url}/models", timeout=5)
         response.raise_for_status()
         payload = response.json()
@@ -151,6 +151,11 @@ class LMStudioCaptioner(io.ComfyNode):
                     max=65535,
                     tooltip="The local port where the LM Studio server is running (default is 1234).",
                 ),
+                io.String.Input(
+                    "host",
+                    default="127.0.0.1",
+                    tooltip="The host where the LM Studio server is running.",
+                ),
                 io.Combo.Input(
                     "inference_mode",
                     options=INFERENCE_MODES,
@@ -196,8 +201,11 @@ class LMStudioCaptioner(io.ComfyNode):
     def validate_inputs(cls, **kwargs):
         model_name = kwargs.get("model_name")
         port = kwargs.get("port")
+        host = (kwargs.get("host") or "").strip()
         message = kwargs.get("message") or ""
         image = kwargs.get("image")
+        if not host:
+            return "Host must be provided."
         if model_name in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
             return (
                 f"LM Studio integration not ready on port {port}. "
@@ -218,6 +226,7 @@ class LMStudioCaptioner(io.ComfyNode):
         temperature,
         seed,
         port,
+        host,
         inference_mode,
         images_per_request,
         offload_models,
@@ -231,7 +240,7 @@ class LMStudioCaptioner(io.ComfyNode):
             model_management.unload_all_models()
 
         results = []
-        base_url = _get_base_url(port)
+        base_url = _get_base_url(host, port)
         images = cls._normalize_images(image)
 
         with silence_lms_logs():
