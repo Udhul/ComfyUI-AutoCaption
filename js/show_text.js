@@ -6,22 +6,32 @@ app.registerExtension({
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
         if (nodeData.name === "AutoCaptionShowText") {
             
+            const clearTextWidgets = function(node) {
+                if (!node.widgets) {
+                    return;
+                }
+                const originalWidgets = [...node.widgets];
+                for (const w of originalWidgets) {
+                    if (w?.name && w.name.startsWith("item_")) {
+                        w.inputEl?.remove();
+                    }
+                }
+                node.widgets = originalWidgets.filter(w => !(w?.name && w.name.startsWith("item_")));
+                if (node.widgets_values) {
+                    node.widgets_values = node.widgets_values.filter((_, idx) => {
+                        const widget = originalWidgets[idx];
+                        return !(widget?.name && widget.name.startsWith("item_"));
+                    });
+                }
+            };
+
             // Helper function to render boxes without changing your logic
             const applyTextWidgets = function(node, rawData) {
-                if (!rawData) return;
-
-                // 1. Remove all existing display widgets to start fresh
-                if (node.widgets) {
-                    for (const w of node.widgets) {
-                        if (w.name && w.name.startsWith("item_")) {
-                            w.inputEl?.remove(); // Physically remove the textbox from the UI
-                        }
-                    }
-                    node.widgets = node.widgets.filter(w => !w.name.startsWith("item_"));
-                }
+                const items = Array.isArray(rawData) ? rawData : [];
+                clearTextWidgets(node);
 
                 // 2. Create a separate box for each item
-                rawData.forEach((item, i) => {
+                items.forEach((item, i) => {
                     const widgetName = `item_${i}`;
                     
                     // Create the multiline widget
@@ -37,7 +47,7 @@ app.registerExtension({
                     
                     // --- HOVER HINT ---
                     // This shows a native tooltip when hovering over the box
-                    w.inputEl.title = `Source Index: ${i} | Total items: ${rawData.length}`;
+                    w.inputEl.title = `Source Index: ${i} | Total items: ${items.length}`;
                     
                     // --- STYLING ---
                     w.inputEl.style.borderLeft = "4px solid #94c5ff";
@@ -55,7 +65,7 @@ app.registerExtension({
                 // 3. Size calculation - FIXED to prioritize manual/cached size and only expand height
                 const minWidth = 100;
                 const widgetHeight = 40;
-                const requiredHeight = Math.max(100, rawData.length * (widgetHeight + 12) + 40);
+                const requiredHeight = Math.max(100, items.length * (widgetHeight + 12) + 40);
                 
                 // Retrieve last known manual/stored size from properties to prevent shrinking
                 let targetWidth = node.properties["persistent_width"] || (node.size ? node.size[0] : minWidth);
@@ -86,7 +96,7 @@ app.registerExtension({
                 if (!this.properties) {
                     this.properties = {};
                 }
-                this.properties["cached_text"] = this.properties["cached_text"] || [];
+                    this.properties["cached_text"] = this.properties["cached_text"] || [];
                 return r;
             };
 
@@ -94,9 +104,10 @@ app.registerExtension({
             nodeType.prototype.onExecuted = function (message) {
                 onExecuted?.apply(this, arguments);
                 
-                if (message?.text) {
+                if (message?.text !== undefined) {
+                    const newItems = Array.isArray(message.text) ? message.text : [];
                     // Check if the new text is identical to what we already have
-                    const newTextJSON = JSON.stringify(message.text);
+                    const newTextJSON = JSON.stringify(newItems);
                     const oldTextJSON = JSON.stringify(this.properties["cached_text"]);
                     
                     if (newTextJSON === oldTextJSON) {
@@ -105,8 +116,11 @@ app.registerExtension({
                     }
 
                     // Save for persistence
-                    this.properties["cached_text"] = message.text;
-                    applyTextWidgets(this, message.text);
+                    this.properties["cached_text"] = newItems;
+                    applyTextWidgets(this, newItems);
+                } else if (this.properties?.["cached_text"]?.length) {
+                    this.properties["cached_text"] = [];
+                    applyTextWidgets(this, []);
                 }
             };
 
@@ -121,6 +135,8 @@ app.registerExtension({
                         // but applyTextWidgets now handles this via persistent properties.
                         applyTextWidgets(this, this.properties["cached_text"]);
                     }, 0);
+                } else {
+                    clearTextWidgets(this);
                 }
             };
         }

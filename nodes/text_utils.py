@@ -157,7 +157,7 @@ class TextJoiner(io.ComfyNode):
                 io.String.Input(
                     "separator",
                     multiline=True,
-                    default="\\n",
+                    default="",
                     tooltip="Separator string to place between each item.",
                 ),
             ],
