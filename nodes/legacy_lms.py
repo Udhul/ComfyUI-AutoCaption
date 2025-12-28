@@ -64,7 +64,6 @@ def save_config_port(port: int) -> None:
 
 NO_CONNECTION_OPTION = "Start LM Studio Server & Refresh"
 NO_VL_MODELS_OPTION = "No Vision Language Models Found"
-OFFLOAD_OPTIONS = ["true", "false", "auto"]
 INFERENCE_MODES = ["per_image", "grouped"]
 
 
@@ -118,19 +117,29 @@ class LMStudioCaptioner(io.ComfyNode):
                     "model_name",
                     options=models,
                     default=default_model,
-                    tooltip=(
-                        "Select the Vision-Language (VL) model currently loaded or available in LM Studio."
-                    ),
+                    display_name="Model",
+                    tooltip="Select a model available in LM Studio.",
                 ),
                 io.String.Input(
                     "message",
                     multiline=True,
+                    display_name="Text Prompt",
                     default=(
                         "Describe this image in one paragraph. Output the description raw text only. "
                         "Nothing else."
                     ),
                     tooltip=(
                         "The message to the model: Prompt, instructions or question to ask the model about the image."
+                    ),
+                ),
+                io.Combo.Input(
+                    "inference_mode",
+                    options=INFERENCE_MODES,
+                    default="per_image",
+                    display_name="Inference Mode",
+                    tooltip=(
+                        "Choose how to dispatch requests: per_image runs once per image; "
+                        "grouped sends all images in a single request."
                     ),
                 ),
                 io.Float.Input(
@@ -147,10 +156,21 @@ class LMStudioCaptioner(io.ComfyNode):
                 ),
                 io.Int.Input(
                     "seed",
-                    default=-1,
-                    min=-1,
+                    default=0,
+                    min=0,
                     max=0xFFFFFFFFFFFFFFFF,
-                    tooltip="The seed for the random number generator. Set to -1 for random.",
+                    tooltip="The seed for the random number generator.",
+                ),
+                io.Boolean.Input(
+                    "randomize_seed",
+                    default=True,
+                    display_name="Randomize Seed",
+                    tooltip="Randomize the seed on each run.",
+                ),
+                io.String.Input(
+                    "host",
+                    default="127.0.0.1",
+                    tooltip="The host where the LM Studio server is running.",
                 ),
                 io.Int.Input(
                     "port",
@@ -159,36 +179,17 @@ class LMStudioCaptioner(io.ComfyNode):
                     max=65535,
                     tooltip="The local port where the LM Studio server is running (default is 1234).",
                 ),
-                io.String.Input(
-                    "host",
-                    default="127.0.0.1",
-                    tooltip="The host where the LM Studio server is running.",
-                ),
                 io.Boolean.Input(
                     "unload_model",
                     default=False,
-                    tooltip=(
-                        "Unload the LM Studio model after the request completes to free VRAM. "
-                        "Attempts REST unload and falls back to the LM Studio SDK on localhost."
-                    ),
+                    display_name="Unload LM Studio Model",
+                    tooltip="Unload the LM Studio model after the request completes to free VRAM.",
                 ),
-                io.Combo.Input(
-                    "inference_mode",
-                    options=INFERENCE_MODES,
-                    default="per_image",
-                    tooltip=(
-                        "Choose how to dispatch requests: per_image runs once per image; "
-                        "grouped sends all images in a single request."
-                    ),
-                ),
-                io.Combo.Input(
+                io.Boolean.Input(
                     "offload_models",
-                    options=OFFLOAD_OPTIONS,
-                    default="true",
-                    tooltip=(
-                        "Controls whether to offload ComfyUI models from VRAM during LM Studio inference. "
-                        "Auto uses ComfyUI memory info to decide."
-                    ),
+                    default=True,
+                    display_name="Offload ComfyUI Models",
+                    tooltip="Offload ComfyUI models from VRAM during LM Studio inference.",
                 ),
             ],
             outputs=[
@@ -230,24 +231,23 @@ class LMStudioCaptioner(io.ComfyNode):
         message,
         temperature,
         seed,
-        port,
+        randomize_seed,
         host,
+        port,
         unload_model,
-        inference_mode,
         offload_models,
+        inference_mode,
         IMAGE=None,
     ) -> io.NodeOutput:
         save_config_port(port)
 
         model_name, model_type = _extract_model_metadata(model_name)
 
-        offloaded = False
-        if offload_models == "true":
+        if offload_models:
             logger.info(
                 "LMS: Offloading ComfyUI models from VRAM to RAM to make space for VL model."
             )
             model_management.unload_all_models()
-            offloaded = True
 
         results = []
         base_url = _get_base_url(host, port)
@@ -255,7 +255,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
         with silence_lms_logs():
             try:
-                if seed == -1:
+                if randomize_seed:
                     seed = randint(0, 1_000_000_000)
 
                 image_groups = cls._build_image_groups(
@@ -275,29 +275,26 @@ class LMStudioCaptioner(io.ComfyNode):
                             "model": model_name,
                             "messages": messages,
                             "temperature": temperature,
+                            "seed": seed,
                         }
-                        response = cls._post_chat_completion(
-                            base_url,
-                            payload,
-                            retry_on_oom=(offload_models == "auto" and not offloaded),
-                            on_retry=lambda: cls._offload_models_once(),
+                        response = requests.post(
+                            f"{base_url}/chat/completions",
+                            json=payload,
+                            timeout=120,
                         )
-                        if isinstance(response, dict) and response.get("_offloaded"):
-                            offloaded = True
-                            response = response["response"]
+                        response.raise_for_status()
                         data = response.json()
                         content = (
                             data.get("choices", [{}])[0]
                             .get("message", {})
                             .get("content")
                         )
-                        if content:
-                            results.append(str(content))
-                        else:
-                            results.append("Error: Model returned empty content")
+                        if not content:
+                            raise RuntimeError("Model returned empty content.")
+                        results.append(str(content))
                     except Exception as exc:
                         logger.error("LMS: Error processing request %s: %s", group_index, exc)
-                        results.append(f"Error: {exc}")
+                        raise RuntimeError(f"LM Studio Error: {exc}") from exc
 
             except Exception as exc:
                 logger.error("LMS: Fatal error in process_images: %s", exc)
@@ -370,63 +367,6 @@ class LMStudioCaptioner(io.ComfyNode):
         except Exception as exc:
             logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
 
-    @classmethod
-    def _should_offload_models(cls, mode: str) -> bool:
-        if mode == "false":
-            return False
-        if mode == "true":
-            return True
-        return False
-
-    @classmethod
-    def _offload_models_once(cls) -> None:
-        logger.info(
-            "LMS: Auto offload triggered after memory error. Offloading ComfyUI models."
-        )
-        model_management.unload_all_models()
-
-    @classmethod
-    def _post_chat_completion(
-        cls,
-        base_url: str,
-        payload: dict,
-        retry_on_oom: bool,
-        on_retry,
-    ):
-        try:
-            response = requests.post(
-                f"{base_url}/chat/completions",
-                json=payload,
-                timeout=120,
-            )
-            response.raise_for_status()
-            return response
-        except requests.HTTPError as exc:
-            if retry_on_oom and cls._is_memory_error(exc.response):
-                on_retry()
-                retry_response = requests.post(
-                    f"{base_url}/chat/completions",
-                    json=payload,
-                    timeout=120,
-                )
-                retry_response.raise_for_status()
-                return {"response": retry_response, "_offloaded": True}
-            raise
-
-    @staticmethod
-    def _is_memory_error(response) -> bool:
-        if response is None:
-            return False
-        try:
-            data = response.json()
-            message = str(data.get("error") or data.get("message") or data)
-        except Exception:
-            message = response.text
-        message = (message or "").lower()
-        return any(
-            marker in message
-            for marker in ("out of memory", "oom", "insufficient", "memory")
-        )
         free_memory_fn = getattr(model_management, "get_free_memory", None)
         total_memory_fn = getattr(model_management, "get_total_memory", None)
         if callable(free_memory_fn):
