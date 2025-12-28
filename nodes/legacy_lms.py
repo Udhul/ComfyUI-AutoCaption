@@ -281,6 +281,7 @@ class LMStudioCaptioner(io.ComfyNode):
         results = []
         base_url = _get_base_url(host, port)
         images = cls._normalize_images(IMAGE)
+        keep_model_in_ram = True # Keep lms model in system RAM when offloading from VRAM
         total_steps = 1
         if inference_mode == "per_image" and images:
             total_steps = len(images)
@@ -307,6 +308,7 @@ class LMStudioCaptioner(io.ComfyNode):
                             "messages": messages,
                             "temperature": temperature,
                             "seed": seed,
+                            "keepModelInMemory": keep_model_in_ram
                         }
                         response = cls._post_with_interrupt(
                             f"{base_url}/chat/completions",
