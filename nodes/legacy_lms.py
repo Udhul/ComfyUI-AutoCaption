@@ -156,6 +156,14 @@ class LMStudioCaptioner(io.ComfyNode):
                     default="127.0.0.1",
                     tooltip="The host where the LM Studio server is running.",
                 ),
+                io.Boolean.Input(
+                    "unload_model",
+                    default=False,
+                    tooltip=(
+                        "Unload the LM Studio model after the request completes to free VRAM. "
+                        "Requires server support for the unload endpoint."
+                    ),
+                ),
                 io.Combo.Input(
                     "inference_mode",
                     options=INFERENCE_MODES,
@@ -227,6 +235,7 @@ class LMStudioCaptioner(io.ComfyNode):
         seed,
         port,
         host,
+        unload_model,
         inference_mode,
         images_per_request,
         offload_models,
@@ -287,6 +296,9 @@ class LMStudioCaptioner(io.ComfyNode):
             except Exception as exc:
                 logger.error("LMS: Fatal error in process_images: %s", exc)
                 raise RuntimeError(f"LM Studio Error: {exc}")
+            finally:
+                if unload_model:
+                    cls._unload_model(base_url, model_name)
 
         if not results:
             raise RuntimeError("LMS: Process finished but returned no results. Check LM Studio logs.")
@@ -338,6 +350,26 @@ class LMStudioCaptioner(io.ComfyNode):
             images[i : i + images_per_request]
             for i in range(0, len(images), images_per_request)
         ]
+
+    @classmethod
+    def _unload_model(cls, base_url: str, model_name: str) -> None:
+        endpoints = [
+            f"{base_url}/models/{model_name}/unload",
+            f"{base_url}/models/unload",
+        ]
+        payloads = [
+            None,
+            {"model": model_name},
+        ]
+        for endpoint, payload in zip(endpoints, payloads):
+            try:
+                response = requests.post(endpoint, json=payload, timeout=10)
+                if response.ok:
+                    logger.info("LMS: Unloaded model %s via %s", model_name, endpoint)
+                    return
+            except Exception as exc:
+                logger.warning("LMS: Failed to unload model via %s: %s", endpoint, exc)
+        logger.warning("LMS: Server did not accept unload request for model %s.", model_name)
 
     @classmethod
     def _should_offload_models(cls, mode: str) -> bool:
