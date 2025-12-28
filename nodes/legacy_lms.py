@@ -161,7 +161,7 @@ class LMStudioCaptioner(io.ComfyNode):
                     default=False,
                     tooltip=(
                         "Unload the LM Studio model after the request completes to free VRAM. "
-                        "Requires server support for the unload endpoint."
+                        "Attempts REST unload and falls back to the LM Studio SDK on localhost."
                     ),
                 ),
                 io.Combo.Input(
@@ -307,14 +307,15 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def _build_messages(cls, message: str, image_group):
+        text = (message or "").strip()
+        if not image_group:
+            return [{"role": "user", "content": text}]
         content = []
-        if message and message.strip():
-            content.append({"type": "text", "text": message})
+        if text:
+            content.append({"type": "text", "text": text})
         for image_tensor in image_group:
             data_uri = cls._tensor_to_data_uri(image_tensor)
             content.append({"type": "image_url", "image_url": {"url": data_uri}})
-        if not content:
-            content.append({"type": "text", "text": ""})
         return [{"role": "user", "content": content}]
 
     @classmethod
@@ -353,6 +354,9 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def _unload_model(cls, base_url: str, model_name: str) -> None:
+        if "127.0.0.1" not in base_url and "localhost" not in base_url:
+            logger.info("LMS: Skipping unload for remote host.")
+            return
         endpoints = [
             f"{base_url}/models/{model_name}/unload",
             f"{base_url}/models/unload",
@@ -369,7 +373,17 @@ class LMStudioCaptioner(io.ComfyNode):
                     return
             except Exception as exc:
                 logger.warning("LMS: Failed to unload model via %s: %s", endpoint, exc)
-        logger.warning("LMS: Server did not accept unload request for model %s.", model_name)
+        try:
+            from lmstudio import Client
+        except Exception as exc:
+            logger.warning("LMS: SDK unavailable for unload fallback: %s", exc)
+            return
+        try:
+            client = Client(api_host=base_url.replace("/v1", ""))
+            client.llm.model(model_name).unload()
+            logger.info("LMS: Unloaded model %s via SDK fallback.", model_name)
+        except Exception as exc:
+            logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
 
     @classmethod
     def _should_offload_models(cls, mode: str) -> bool:
