@@ -161,12 +161,6 @@ class LMStudioCaptioner(io.ComfyNode):
                     max=0xFFFFFFFFFFFFFFFF,
                     tooltip="The seed for the random number generator.",
                 ),
-                io.Boolean.Input(
-                    "randomize_seed",
-                    default=True,
-                    display_name="Randomize Seed",
-                    tooltip="Randomize the seed on each run.",
-                ),
                 io.String.Input(
                     "host",
                     default="127.0.0.1",
@@ -180,16 +174,16 @@ class LMStudioCaptioner(io.ComfyNode):
                     tooltip="The local port where the LM Studio server is running (default is 1234).",
                 ),
                 io.Boolean.Input(
-                    "unload_model",
-                    default=False,
-                    display_name="Unload LM Studio Model",
-                    tooltip="Unload the LM Studio model after the request completes to free VRAM.",
-                ),
-                io.Boolean.Input(
                     "offload_models",
                     default=True,
-                    display_name="Offload ComfyUI Models",
-                    tooltip="Offload ComfyUI models from VRAM during LM Studio inference.",
+                    display_name="Offload ComfyUI Models Before",
+                    tooltip="Offload ComfyUI models from VRAM before LM Studio inference.",
+                ),
+                io.Boolean.Input(
+                    "unload_model",
+                    default=True,
+                    display_name="Offload LM Studio Model After",
+                    tooltip="Offload the LM Studio model after the request completes to free VRAM.",
                 ),
             ],
             outputs=[
@@ -231,7 +225,6 @@ class LMStudioCaptioner(io.ComfyNode):
         message,
         temperature,
         seed,
-        randomize_seed,
         host,
         port,
         unload_model,
@@ -255,9 +248,6 @@ class LMStudioCaptioner(io.ComfyNode):
 
         with silence_lms_logs():
             try:
-                if randomize_seed:
-                    seed = randint(0, 1_000_000_000)
-
                 image_groups = cls._build_image_groups(
                     images,
                     inference_mode=inference_mode,
