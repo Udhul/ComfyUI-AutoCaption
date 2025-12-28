@@ -29,7 +29,7 @@ class TextAdder(io.ComfyNode):
                 io.String.Input("postfix", multiline=True, default=""),
             ],
             outputs=[
-                io.String.Output("text"),
+                io.String.Output("result"),
             ],
             is_input_list=True,
         )
@@ -63,7 +63,7 @@ class TextReplacer(io.ComfyNode):
                 io.String.Input("replace", multiline=True, default=""),
             ],
             outputs=[
-                io.String.Output("text"),
+                io.String.Output("result"),
             ],
             is_input_list=True,
         )
