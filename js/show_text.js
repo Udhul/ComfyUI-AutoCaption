@@ -10,6 +10,11 @@ app.registerExtension({
                 if (!node.widgets) {
                     return;
                 }
+                if (node.id != null) {
+                    document
+                        .querySelectorAll(`[data-autocaption-node="${node.id}"]`)
+                        .forEach((el) => el.remove());
+                }
                 const originalWidgets = [...node.widgets];
                 for (const w of originalWidgets) {
                     if (w?.name && w.name.startsWith("item_")) {
@@ -22,6 +27,9 @@ app.registerExtension({
                         const widget = originalWidgets[idx];
                         return !(widget?.name && widget.name.startsWith("item_"));
                     });
+                    if (node.widgets_values.length !== node.widgets.length) {
+                        node.widgets_values = node.widgets.map((widget) => widget?.value);
+                    }
                 }
             };
 
@@ -44,6 +52,8 @@ app.registerExtension({
                     
                     w.inputEl.readOnly = true;
                     w.value = item;
+                    w.serialize = false;
+                    w.inputEl.dataset.autocaptionNode = node.id;
                     
                     // --- HOVER HINT ---
                     // This shows a native tooltip when hovering over the box
@@ -86,7 +96,14 @@ app.registerExtension({
                     this.properties["persistent_width"] = size[0];
                     this.properties["persistent_height"] = size[1];
                 }
-                return onResize?.apply(this, arguments);
+                const result = onResize?.apply(this, arguments);
+                if (this.properties) {
+                    const cached = Array.isArray(this.properties["cached_text"])
+                        ? this.properties["cached_text"]
+                        : [];
+                    applyTextWidgets(this, cached);
+                }
+                return result;
             };
 
             // Ensure initialization of properties
