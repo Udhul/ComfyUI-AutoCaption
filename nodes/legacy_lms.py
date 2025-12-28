@@ -29,7 +29,7 @@ def silence_lms_logs(level=logging.CRITICAL):
 
 
 def _get_base_url(host: str, port: int | str) -> str:
-    return f"http://{host}:{port}/v1"
+    return f"http://{host}:{port}/api/v0"
 
 
 @atexit.register
@@ -387,10 +387,8 @@ class LMStudioCaptioner(io.ComfyNode):
 
 def _format_model_option(model_id: str, model_type: str | None, state: str | None) -> str:
     model_type = model_type or "unknown"
-    state_label = state or "unknown"
-    if state_label == "loaded":
-        state_label = "loaded*"
-    return f"{model_id} [{model_type}, {state_label}]"
+    prefix = "* " if state == "loaded" else ""
+    return f"{prefix}{model_id} [{model_type}]"
 
 
 def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:
@@ -398,7 +396,8 @@ def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:
         return "", None
     if option in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION]:
         return option, None
-    base, _, meta = option.partition(" [")
+    cleaned = option[2:] if option.startswith("* ") else option
+    base, _, meta = cleaned.partition(" [")
     model_type = None
     if meta:
         meta = meta.rstrip("]")
