@@ -21,7 +21,7 @@ class TextAdder(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionTextAdder",
             display_name="Text Adder",
-            category="autocaption/text",
+            category="autocaption/text & utils",
             description="Adds prefix and postfix text.",
             inputs=[
                 io.String.Input("text"),
@@ -55,7 +55,7 @@ class TextReplacer(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionTextReplacer",
             display_name="Text Replacer",
-            category="autocaption/text",
+            category="autocaption/text & utils",
             description="Find and replace text inside strings.",
             inputs=[
                 io.String.Input("text"),
@@ -88,8 +88,8 @@ class ShowText(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="AutoCaptionShowText",
-            display_name="Show Text",
-            category="autocaption/text",
+            display_name="Show & Select Text",
+            category="autocaption/text & utils",
             description="Displays text inside the node with index selection.",
             inputs=[
                 io.String.Input(
@@ -150,7 +150,7 @@ class TextJoiner(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionTextJoiner",
             display_name="Text Joiner",
-            category="autocaption/text",
+            category="autocaption/text & utils",
             description="Joins multiple text strings into a single string.",
             inputs=[
                 io.String.Input("texts", tooltip="The list of text strings to join."),

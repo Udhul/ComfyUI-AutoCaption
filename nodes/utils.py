@@ -65,7 +65,7 @@ class ListItemSelector(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionListItemSelector",
             display_name="Select List Item",
-            category="autocaption/logic",
+            category="autocaption/text & utils",
             description=(
                 "Extracts a single element from a list or batch based on the provided index. "
                 "Supports negative indexing and handles out-of-bounds errors by returning the last available item."

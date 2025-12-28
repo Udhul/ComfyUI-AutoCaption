@@ -39,7 +39,7 @@ class MyNode(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionMyNode",
             display_name="My Node",
-            category="autocaption/text",
+            category="autocaption/text & utils",
             inputs=[...],
             outputs=[...],
             description="...",
@@ -68,7 +68,7 @@ In V3, everything about the node is declared via `io.Schema`.
 From `comfy_api/latest/_io.py`:
 - `node_id`: Unique node id (must be globally unique). **Use AutoCaption prefixes**.
 - `display_name`: UI-facing name.
-- `category`: Add Node menu category (e.g., `autocaption/text`).
+- `category`: Add Node menu category (e.g., `autocaption/text & utils`).
 - `description`: Tooltip/hover description.
 - `inputs`: List of input objects (`io.String.Input`, `io.Int.Input`, etc.).
 - `outputs`: List of output objects (`io.String.Output`, `io.Image.Output`, etc.).
@@ -242,10 +242,9 @@ This section documents how to migrate our existing nodes and how to write new on
 
 ### 9.2 Node grouping / categories
 Keep current categories:
-- `autocaption/text`
+- `autocaption/text & utils`
 - `autocaption/debug`
-- `autocaption/logic`
-- `autocaption/legacy`
+- `autocaption`
 
 ### 9.3 Migration targets
 Current V1 nodes (all in `nodes/`) should be migrated to V3 classes:
@@ -297,7 +296,7 @@ class AutoCaptionTextAdder(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionTextAdder",
             display_name="Text Adder",
-            category="autocaption/text",
+            category="autocaption/text & utils",
             description="Adds prefix and postfix text.",
             inputs=[
                 io.String.Input("text", force_input=True),

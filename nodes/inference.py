@@ -9,7 +9,7 @@ class Inference(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionInference",
             display_name="Inference",
-            category="autocaption/inference",
+            category="autocaption",
             description="Universal inference node for any LLM/VLM backend.",
             inputs=[
                 io.Custom("MODEL_PROXY").Input("model_proxy"),

@@ -70,7 +70,7 @@ def get_config_settings() -> dict:
             return {"host": "127.0.0.1", "port": 1234}
     section = config["LMStudio"] if config.has_section("LMStudio") else {}
     host = section.get("host", "127.0.0.1")
-    port = section.getint("port", fallback=1234) if hasattr(section, "getint") else 1234
+    port = section.get("port", 1234)
     return {"host": host, "port": port}
 
 
@@ -89,11 +89,11 @@ def save_config_settings(host: str, port: int) -> None:
 
 
 NO_CONNECTION_OPTION = "Start LM Studio Server & Refresh"
-NO_VL_MODELS_OPTION = "No Vision Language Models Found"
+NO_MODELS_OPTION = "No LLM or VLM Models Found"
 INFERENCE_MODES = ["per_image", "grouped"]
 
 
-def get_available_vl_models(host: str = "127.0.0.1", port: str | int = 1234) -> list[str]:
+def get_available_models(host: str = "127.0.0.1", port: str | int = 1234) -> list[str]:
     """Get available models with type/state info."""
     try:
         base_url = _get_base_url(host, port)
@@ -112,7 +112,7 @@ def get_available_vl_models(host: str = "127.0.0.1", port: str | int = 1234) -> 
             state = model.get("state")
             options.append(_format_model_option(model_id, model_type, state))
         if not options:
-            return [NO_VL_MODELS_OPTION]
+            return [NO_MODELS_OPTION]
         return options
     except Exception as exc:
         logger.error("LM Studio connection error on port %s: %s", port, exc)
@@ -120,27 +120,27 @@ def get_available_vl_models(host: str = "127.0.0.1", port: str | int = 1234) -> 
 
 
 class LMStudioCaptioner(io.ComfyNode):
-    """Captions images using Vision-Language Models (VLM) via LM Studio."""
+    """Captions images using (Vision) Language Models (VLM/LLM) via LM Studio."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
         settings = get_config_settings()
         current_host = settings["host"]
         current_port = settings["port"]
-        models = get_available_vl_models(host=current_host, port=current_port)
+        models = get_available_models(host=current_host, port=current_port)
         default_model = models[-1] if models else ""
         return io.Schema(
             node_id="AutoCaptionLMStudioCaptioner",
-            display_name="Image Captioner (Legacy)",
-            category="autocaption/legacy",
+            display_name="LMStudio Captioner (Legacy)",
+            category="autocaption",
             description=(
-                "Captions images using Vision-Language Models (VLM) via LM Studio. "
+                "Captions images using (Vision) Language Models (VLM/LLM) via LM Studio. "
                 "Supports text-only prompts, per-image batching, or grouped image inference."
             ),
             inputs=[
                 io.Image.Input(
                     "IMAGE",
-                    tooltip="The input image(s) to be analyzed by the vision-language model.",
+                    tooltip="(Optional) The input image(s) to be analyzed by the vision-language model.",
                     optional=True,
                 ),
                 io.Combo.Input(
@@ -159,7 +159,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         "Nothing else."
                     ),
                     tooltip=(
-                        "The message to the model: Prompt, instructions or question to ask the model about the image."
+                        "The message to the model: Prompt, instructions or question to ask the model."
                     ),
                 ),
                 io.Combo.Input(
@@ -238,10 +238,10 @@ class LMStudioCaptioner(io.ComfyNode):
         image = kwargs.get("IMAGE")
         if not host:
             return "Host must be provided."
-        if model_name in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
+        if model_name in [NO_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
             return (
                 f"LM Studio integration not ready on port {port}. "
-                "Check if LM Studio is running and has VL models downloaded."
+                "Check if LM Studio is running and has models downloaded."
             )
         if model_type == "llm" and image is not None:
             return "Selected model does not support images. Remove image input or choose a VLM."
@@ -274,7 +274,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
         if offload_models:
             logger.info(
-                "LMS: Offloading ComfyUI models from VRAM to RAM to make space for VL model."
+                "LMS: Offloading ComfyUI models from VRAM to RAM to make space for LM Studio model."
             )
             model_management.unload_all_models()
 
@@ -452,7 +452,7 @@ def _format_model_option(model_id: str, model_type: str | None, state: str | Non
 def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:
     if not option:
         return "", None
-    if option in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION]:
+    if option in [NO_MODELS_OPTION, NO_CONNECTION_OPTION]:
         return option, None
     base, _, meta = option.partition(" [")
     model_type = None
