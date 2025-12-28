@@ -241,11 +241,13 @@ class LMStudioCaptioner(io.ComfyNode):
 
         model_name, model_type = _extract_model_metadata(model_name)
 
-        if cls._should_offload_models(offload_models):
+        offloaded = False
+        if offload_models == "true":
             logger.info(
                 "LMS: Offloading ComfyUI models from VRAM to RAM to make space for VL model."
             )
             model_management.unload_all_models()
+            offloaded = True
 
         results = []
         base_url = _get_base_url(host, port)
@@ -274,12 +276,15 @@ class LMStudioCaptioner(io.ComfyNode):
                             "messages": messages,
                             "temperature": temperature,
                         }
-                        response = requests.post(
-                            f"{base_url}/chat/completions",
-                            json=payload,
-                            timeout=120,
+                        response = cls._post_chat_completion(
+                            base_url,
+                            payload,
+                            retry_on_oom=(offload_models == "auto" and not offloaded),
+                            on_retry=lambda: cls._offload_models_once(),
                         )
-                        response.raise_for_status()
+                        if isinstance(response, dict) and response.get("_offloaded"):
+                            offloaded = True
+                            response = response["response"]
                         data = response.json()
                         content = (
                             data.get("choices", [{}])[0]
@@ -371,6 +376,57 @@ class LMStudioCaptioner(io.ComfyNode):
             return False
         if mode == "true":
             return True
+        return False
+
+    @classmethod
+    def _offload_models_once(cls) -> None:
+        logger.info(
+            "LMS: Auto offload triggered after memory error. Offloading ComfyUI models."
+        )
+        model_management.unload_all_models()
+
+    @classmethod
+    def _post_chat_completion(
+        cls,
+        base_url: str,
+        payload: dict,
+        retry_on_oom: bool,
+        on_retry,
+    ):
+        try:
+            response = requests.post(
+                f"{base_url}/chat/completions",
+                json=payload,
+                timeout=120,
+            )
+            response.raise_for_status()
+            return response
+        except requests.HTTPError as exc:
+            if retry_on_oom and cls._is_memory_error(exc.response):
+                on_retry()
+                retry_response = requests.post(
+                    f"{base_url}/chat/completions",
+                    json=payload,
+                    timeout=120,
+                )
+                retry_response.raise_for_status()
+                return {"response": retry_response, "_offloaded": True}
+            raise
+
+    @staticmethod
+    def _is_memory_error(response) -> bool:
+        if response is None:
+            return False
+        try:
+            data = response.json()
+            message = str(data.get("error") or data.get("message") or data)
+        except Exception:
+            message = response.text
+        message = (message or "").lower()
+        return any(
+            marker in message
+            for marker in ("out of memory", "oom", "insufficient", "memory")
+        )
         free_memory_fn = getattr(model_management, "get_free_memory", None)
         total_memory_fn = getattr(model_management, "get_total_memory", None)
         if callable(free_memory_fn):
