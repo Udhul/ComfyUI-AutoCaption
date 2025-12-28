@@ -2,6 +2,7 @@ import base64
 import configparser
 import logging
 import os
+import threading
 from contextlib import contextmanager
 from io import BytesIO
 from random import randint
@@ -303,11 +304,13 @@ class LMStudioCaptioner(io.ComfyNode):
                             "temperature": temperature,
                             "seed": seed,
                         }
-                        response = requests.post(
+                        response = cls._post_with_interrupt(
                             f"{base_url}/chat/completions",
-                            json=payload,
-                            timeout=120,
+                            payload,
                         )
+                        if response is None:
+                            logger.info("LMS: Processing interrupted by user.")
+                            return io.NodeOutput([])
                         response.raise_for_status()
                         data = response.json()
                         content = (
@@ -338,6 +341,32 @@ class LMStudioCaptioner(io.ComfyNode):
             raise RuntimeError("LMS: Process finished but returned no results. Check LM Studio logs.")
 
         return io.NodeOutput(results)
+
+    @classmethod
+    def _post_with_interrupt(cls, url: str, payload: dict):
+        result = {"response": None, "error": None}
+
+        def run_request():
+            try:
+                result["response"] = requests.post(
+                    url,
+                    json=payload,
+                    timeout=120,
+                )
+            except Exception as exc:
+                result["error"] = exc
+
+        thread = threading.Thread(target=run_request, daemon=True)
+        thread.start()
+
+        while thread.is_alive():
+            if model_management.processing_interrupted():
+                return None
+            thread.join(0.1)
+
+        if result["error"]:
+            raise result["error"]
+        return result["response"]
 
     @classmethod
     def _build_messages(cls, message: str, image_group):
