@@ -84,6 +84,7 @@ def save_config_port(port: int) -> None:
 NO_CONNECTION_OPTION = "Start LM Studio Server & Refresh"
 NO_VL_MODELS_OPTION = "No Vision Language Models Found"
 OFFLOAD_OPTIONS = ["true", "false", "auto"]
+INFERENCE_MODES = ["per_image", "grouped"]
 
 
 def get_available_vl_models(port: str | int = 1234) -> list[str]:
@@ -123,7 +124,7 @@ class LMStudioCaptioner(io.ComfyNode):
             category="autocaption/legacy",
             description=(
                 "Captions images using Vision-Language Models (VLM) via LM Studio. "
-                "Supports multiple images per request or text-only prompts."
+                "Supports text-only prompts, per-image batching, or grouped image inference."
             ),
             inputs=[
                 io.Image.Input(
@@ -177,6 +178,25 @@ class LMStudioCaptioner(io.ComfyNode):
                     tooltip="The local port where the LM Studio server is running (default is 1234).",
                 ),
                 io.Combo.Input(
+                    "inference_mode",
+                    options=INFERENCE_MODES,
+                    default="per_image",
+                    tooltip=(
+                        "Choose how to dispatch requests: per_image runs once per image; "
+                        "grouped sends multiple images in a single request."
+                    ),
+                ),
+                io.Int.Input(
+                    "images_per_request",
+                    default=0,
+                    min=0,
+                    max=128,
+                    tooltip=(
+                        "When inference_mode is grouped, controls how many images are sent per request. "
+                        "Use 0 to send all images in one request."
+                    ),
+                ),
+                io.Combo.Input(
                     "offload_models",
                     options=OFFLOAD_OPTIONS,
                     default="true",
@@ -209,6 +229,8 @@ class LMStudioCaptioner(io.ComfyNode):
                 f"LM Studio integration not ready on port {port}. "
                 "Check if LM Studio is running and has VL models downloaded."
             )
+        if kwargs.get("images_per_request", 0) < 0:
+            return "images_per_request must be 0 or greater."
         if not message.strip() and image is None:
             return "Provide at least one image or a non-empty message."
         return True
@@ -222,6 +244,8 @@ class LMStudioCaptioner(io.ComfyNode):
         temperature,
         seed,
         port,
+        inference_mode,
+        images_per_request,
         offload_models,
     ) -> io.NodeOutput:
         save_config_port(port)
@@ -251,40 +275,47 @@ class LMStudioCaptioner(io.ComfyNode):
 
                 model = client.llm.model(model_name, config=model_config)
 
-                temp_file_paths = []
-                try:
-                    image_handles = []
-                    for image_tensor in images:
-                        pil_img = cls.tensor_to_pil(image_tensor)
-                        file_name = f"lms_vlm_temp_{uuid.uuid4()}.png"
-                        temp_file_path = os.path.join(temp_dir, file_name)
-                        pil_img.save(temp_file_path, format="PNG")
-                        temp_file_paths.append(temp_file_path)
-                        image_handles.append(prepare_image(temp_file_path))
+                image_groups = cls._build_image_groups(
+                    images,
+                    inference_mode=inference_mode,
+                    images_per_request=images_per_request,
+                )
 
-                    chat = Chat()
-                    if image_handles:
-                        chat.add_user_message(message, images=image_handles)
-                    else:
-                        chat.add_user_message(message)
+                for group_index, image_group in enumerate(image_groups):
+                    temp_file_paths = []
+                    try:
+                        image_handles = []
+                        for image_tensor in image_group:
+                            pil_img = cls.tensor_to_pil(image_tensor)
+                            file_name = f"lms_vlm_temp_{uuid.uuid4()}.png"
+                            temp_file_path = os.path.join(temp_dir, file_name)
+                            pil_img.save(temp_file_path, format="PNG")
+                            temp_file_paths.append(temp_file_path)
+                            image_handles.append(prepare_image(temp_file_path))
 
-                    prediction_config = {"temperature": temperature}
-                    response = model.respond(chat, config=prediction_config)
+                        chat = Chat()
+                        if image_handles:
+                            chat.add_user_message(message, images=image_handles)
+                        else:
+                            chat.add_user_message(message)
 
-                    if response and hasattr(response, "content"):
-                        results.append(str(response.content))
-                    else:
-                        results.append("Error: Model returned empty content")
-                except Exception as exc:
-                    logger.error("LMS: Error processing request: %s", exc)
-                    results.append(f"Error: {exc}")
-                finally:
-                    for temp_file_path in temp_file_paths:
-                        if temp_file_path and os.path.exists(temp_file_path):
-                            try:
-                                os.remove(temp_file_path)
-                            except Exception as exc:
-                                logger.warning("LMS: Could not remove temp file: %s", exc)
+                        prediction_config = {"temperature": temperature}
+                        response = model.respond(chat, config=prediction_config)
+
+                        if response and hasattr(response, "content"):
+                            results.append(str(response.content))
+                        else:
+                            results.append("Error: Model returned empty content")
+                    except Exception as exc:
+                        logger.error("LMS: Error processing request %s: %s", group_index, exc)
+                        results.append(f"Error: {exc}")
+                    finally:
+                        for temp_file_path in temp_file_paths:
+                            if temp_file_path and os.path.exists(temp_file_path):
+                                try:
+                                    os.remove(temp_file_path)
+                                except Exception as exc:
+                                    logger.warning("LMS: Could not remove temp file: %s", exc)
 
             except Exception as exc:
                 logger.error("LMS: Fatal error in process_images: %s", exc)
@@ -314,6 +345,19 @@ class LMStudioCaptioner(io.ComfyNode):
         if hasattr(image, "shape") and len(image.shape) == 4:
             return [image[i] for i in range(image.shape[0])]
         return [image]
+
+    @classmethod
+    def _build_image_groups(cls, images, inference_mode: str, images_per_request: int):
+        if not images:
+            return [[]]
+        if inference_mode == "per_image":
+            return [[image] for image in images]
+        if images_per_request <= 0:
+            return [images]
+        return [
+            images[i : i + images_per_request]
+            for i in range(0, len(images), images_per_request)
+        ]
 
     @classmethod
     def _should_offload_models(cls, mode: str) -> bool:
