@@ -69,16 +69,24 @@ INFERENCE_MODES = ["per_image", "grouped"]
 
 
 def get_available_vl_models(host: str = "127.0.0.1", port: str | int = 1234) -> list[str]:
-    """Get available vision language models. Return list of strings."""
+    """Get available models with type/state info."""
     try:
         base_url = _get_base_url(host, port)
         response = requests.get(f"{base_url}/models", timeout=5)
         response.raise_for_status()
         payload = response.json()
-        model_ids = [model.get("id") for model in payload.get("data", []) if model.get("id")]
-        if not model_ids:
+        models = payload.get("data", payload if isinstance(payload, list) else [])
+        options = []
+        for model in models:
+            model_id = model.get("id")
+            if not model_id:
+                continue
+            model_type = model.get("type") or model.get("model_type")
+            state = model.get("state")
+            options.append(_format_model_option(model_id, model_type, state))
+        if not options:
             return [NO_VL_MODELS_OPTION]
-        return model_ids
+        return options
     except Exception as exc:
         logger.error("LM Studio connection error on port %s: %s", port, exc)
         return [NO_CONNECTION_OPTION]
@@ -197,7 +205,7 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def validate_inputs(cls, **kwargs):
-        model_name = kwargs.get("model_name")
+        model_name = _extract_model_id(kwargs.get("model_name"))
         port = kwargs.get("port")
         host = (kwargs.get("host") or "").strip()
         message = kwargs.get("message") or ""
@@ -228,6 +236,8 @@ class LMStudioCaptioner(io.ComfyNode):
         IMAGE=None,
     ) -> io.NodeOutput:
         save_config_port(port)
+
+        model_name = _extract_model_id(model_name)
 
         if cls._should_offload_models(offload_models):
             logger.info(
@@ -282,7 +292,7 @@ class LMStudioCaptioner(io.ComfyNode):
                 raise RuntimeError(f"LM Studio Error: {exc}")
             finally:
                 if unload_model:
-                    cls._unload_model(base_url, model_name)
+                    cls._unload_model(host, port, model_name)
 
         if not results:
             raise RuntimeError("LMS: Process finished but returned no results. Check LM Studio logs.")
@@ -332,37 +342,36 @@ class LMStudioCaptioner(io.ComfyNode):
         return [images]
 
     @classmethod
-    def _unload_model(cls, base_url: str, model_name: str) -> None:
-        if "127.0.0.1" not in base_url and "localhost" not in base_url:
+    def _unload_model(cls, host: str, port: int, model_name: str) -> None:
+        if host not in {"127.0.0.1", "localhost"}:
             logger.info("LMS: Skipping unload for remote host.")
             return
-        endpoints = [
-            f"{base_url}/models/{model_name}/unload",
-            f"{base_url}/models/unload",
-        ]
-        payloads = [
-            None,
-            {"model": model_name},
-        ]
-        for endpoint, payload in zip(endpoints, payloads):
-            try:
-                response = requests.post(endpoint, json=payload, timeout=10)
-                if response.ok:
-                    logger.info("LMS: Unloaded model %s via %s", model_name, endpoint)
-                    return
-            except Exception as exc:
-                logger.warning("LMS: Failed to unload model via %s: %s", endpoint, exc)
         try:
             from lmstudio import Client
         except Exception as exc:
             logger.warning("LMS: SDK unavailable for unload fallback: %s", exc)
             return
         try:
-            client = Client(api_host=base_url.replace("/v1", ""))
+            client = Client(api_host=f"{host}:{port}")
             client.llm.model(model_name).unload()
             logger.info("LMS: Unloaded model %s via SDK fallback.", model_name)
         except Exception as exc:
             logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
+
+
+def _format_model_option(model_id: str, model_type: str | None, state: str | None) -> str:
+    details = [value for value in (model_type, state) if value]
+    if details:
+        return f"{model_id} [{', '.join(details)}]"
+    return model_id
+
+
+def _extract_model_id(option: str | None) -> str:
+    if not option:
+        return ""
+    if option in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION]:
+        return option
+    return option.split(" [", 1)[0]
 
     @classmethod
     def _should_offload_models(cls, mode: str) -> bool:
