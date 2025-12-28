@@ -24,7 +24,6 @@ class PrintText(io.ComfyNode):
             inputs=[
                 io.String.Input(
                     "text",
-                    force_input=True,
                     tooltip="The text or list of strings to be printed to the console.",
                 ),
                 io.String.Input(
@@ -74,7 +73,6 @@ class ListItemSelector(io.ComfyNode):
             inputs=[
                 any_type.Input(
                     "input_data",
-                    force_input=True,
                     tooltip="The list or collection of items you want to pick from.",
                 ),
                 io.Int.Input(

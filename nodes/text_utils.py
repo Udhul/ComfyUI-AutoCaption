@@ -24,7 +24,7 @@ class TextAdder(io.ComfyNode):
             category="autocaption/text",
             description="Adds prefix and postfix text.",
             inputs=[
-                io.String.Input("text", force_input=True),
+                io.String.Input("text"),
                 io.String.Input("prefix", multiline=True, default=""),
                 io.String.Input("postfix", multiline=True, default=""),
             ],
@@ -58,7 +58,7 @@ class TextReplacer(io.ComfyNode):
             category="autocaption/text",
             description="Find and replace text inside strings.",
             inputs=[
-                io.String.Input("text", force_input=True),
+                io.String.Input("text"),
                 io.String.Input("find", multiline=True, default=""),
                 io.String.Input("replace", multiline=True, default=""),
             ],
@@ -94,7 +94,6 @@ class ShowText(io.ComfyNode):
             inputs=[
                 io.String.Input(
                     "text",
-                    force_input=True,
                     tooltip="The input text or list of strings to be displayed and indexed.",
                 ),
                 io.Int.Input(
