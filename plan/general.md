@@ -43,7 +43,7 @@ AutoCaption/
   - Index selection (positive/negative) with clamping
   - Visual formatting in ComfyUI UI via JavaScript frontend
   - Proper error handling for edge cases
-  - Category: `autocaption/text`
+  - Category: `autocaption/text & utils`
 
 #### 2. Utility Nodes (`nodes/utils.py`)
 - **PrintText**: Utility node that prints text strings to console (for debugging)
@@ -83,10 +83,9 @@ NODE_CLASS_MAPPINGS = {
 ```
 
 #### Category Organization:
-- `autocaption/text` - Text manipulation utilities
+- `autocaption/text & utils` - Text manipulation utilities, logic, selection
 - `autocaption/debug` - Debugging and utility tools
-- `autocaption/logic` - Logic and selection nodes
-- `autocaption/legacy` - Backward compatibility layer
+- `autocaption` - Main nodes
 
 ## Code Structure Details
 

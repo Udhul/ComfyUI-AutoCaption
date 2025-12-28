@@ -1,138 +1,184 @@
 import hashlib
+from comfy_api.latest import io
 
-class BaseTextNode:
-    """Base class for all text manipulation nodes"""
-    
-    @classmethod  
-    def IS_CHANGED(cls, *args, **kwargs):
-        input_str = str(args) + str(kwargs.values()) # TODO VERIFY AND FIX node state. got this before. WARNING: BaseTextNode.IS_CHANGED() got an unexpected keyword argument 'prefix'
-        return hashlib.md5(input_str.encode()).hexdigest()
 
-class TextAdder(BaseTextNode):
+def _normalize_list(value):
+    return value if isinstance(value, list) else [value]
+
+
+def _hash_inputs(*values) -> str:
+    digest = hashlib.md5()
+    for value in values:
+        digest.update(str(value).encode())
+    return digest.hexdigest()
+
+
+class TextAdder(io.ComfyNode):
     """Unified text manipulation node with prefix/postfix only"""
-    
+
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "text": ("STRING", {"forceInput": True}),
-                "prefix": ("STRING", {"multiline": True, "default": ""}),
-                "postfix": ("STRING", {"multiline": True, "default": ""})
-            }
-        }
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="AutoCaptionTextAdder",
+            display_name="Text Adder",
+            category="autocaption/text & utils",
+            description="Adds prefix and postfix text.",
+            inputs=[
+                io.String.Input("text"),
+                io.String.Input("prefix", multiline=True, default=""),
+                io.String.Input("postfix", multiline=True, default=""),
+            ],
+            outputs=[
+                io.String.Output("result", is_output_list=True),
+            ],
+            is_input_list=True,
+        )
 
-    RETURN_TYPES = ("STRING",)
-    OUTPUT_IS_LIST = (True,)
-    FUNCTION = "manipulate_text"
-    CATEGORY = "autocaption/text"
+    @classmethod
+    def execute(cls, text, prefix, postfix) -> io.NodeOutput:
+        prefix_value = prefix[0] if isinstance(prefix, list) else prefix
+        postfix_value = postfix[0] if isinstance(postfix, list) else postfix
+        items = _normalize_list(text)
+        result = [f"{prefix_value}{item}{postfix_value}" for item in items]
+        return io.NodeOutput(result)
 
-    def manipulate_text(self, text, prefix, postfix):
-        if not isinstance(text, list):
-            text = [text]
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return _hash_inputs(kwargs.get("text"), kwargs.get("prefix"), kwargs.get("postfix"))
 
-        result = []
-        for txt in text:
-            # Apply prefix and postfix 
-            full_txt = f"{prefix}{txt}{postfix}"
-            result.append(full_txt)
-        return (result,)
 
-class TextReplacer(BaseTextNode):
+class TextReplacer(io.ComfyNode):
     """Separate text replacer node"""
-    
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "text": ("STRING", {"forceInput": True}),
-                "find": ("STRING", {"multiline": True, "default": ""}),
-                "replace": ("STRING", {"multiline": True, "default": ""})
-            }
-        }
-
-    RETURN_TYPES = ("STRING",)
-    OUTPUT_IS_LIST = (True,)
-    FUNCTION = "replace_text"
-    CATEGORY = "autocaption/text"
-
-    def replace_text(self, text, find, replace):
-        if not isinstance(text, list):
-            text = [text]
-
-        result = []
-        for item in text:
-            replaced = item.replace(find, replace)
-            result.append(replaced)
-
-        return (result,)
-
-class ShowText:
-    def __init__(self):
-        """Formatting handled by the frontend (js/show_text.js)"""
-        pass
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "text": ("STRING", {
-                    "forceInput": True, 
-                    "tooltip": "The input text or list of strings to be displayed and indexed."
-                }),
-                "index": ("INT", {
-                    "default": 0, 
-                    "min": -100000000, 
-                    "max": 100000000, 
-                    "tooltip": "The index of the item. Positive numbers are clamped to the end. Negative numbers use reverse indexing (clamped to start if out of range)."
-                }),
-            },
-        }
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="AutoCaptionTextReplacer",
+            display_name="Text Replacer",
+            category="autocaption/text & utils",
+            description="Find and replace text inside strings.",
+            inputs=[
+                io.String.Input("text"),
+                io.String.Input("find", multiline=True, default=""),
+                io.String.Input("replace", multiline=True, default=""),
+            ],
+            outputs=[
+                io.String.Output("result", is_output_list=True),
+            ],
+            is_input_list=True,
+        )
 
-    DESCRIPTION = "Displays text inside the node. Formats lists with indices and visual separators in the UI."
-    INPUT_IS_LIST = True
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("selected_text",)
-    OUTPUT_TOOLTIPS = ("The specific text string at the chosen index.",)
-    FUNCTION = "display_text"
-    CATEGORY = "autocaption/text"
-    OUTPUT_NODE = True
+    @classmethod
+    def execute(cls, text, find, replace) -> io.NodeOutput:
+        find_value = find[0] if isinstance(find, list) else find
+        replace_value = replace[0] if isinstance(replace, list) else replace
+        items = _normalize_list(text)
+        result = [item.replace(find_value, replace_value) for item in items]
+        return io.NodeOutput(result)
 
-    def display_text(self, text, index):
-        # text is a list of lists due to INPUT_IS_LIST=True. 
-        # We flatten the input to get the actual list of strings.
-        flat_text = [item for sublist in text for item in (sublist if isinstance(sublist, list) else [sublist])]
-        
-        # Get the index value (it arrives as a list of one integer)
-        idx = index[0] if isinstance(index, list) else index
-        
-        selected_text = ""
-        num_items = len(flat_text)
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return _hash_inputs(kwargs.get("text"), kwargs.get("find"), kwargs.get("replace"))
 
-        if num_items > 0:
-            if idx >= 0:
-                # Clamp positive index to the last available element
-                clamped_idx = min(idx, num_items - 1)
-                selected_text = flat_text[clamped_idx]
+
+class ShowText(io.ComfyNode):
+    """Displays text inside the node. Formats lists with indices and visual separators in the UI."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="AutoCaptionShowText",
+            display_name="Show & Select Text",
+            category="autocaption/text & utils",
+            description="Displays text inside the node with index selection.",
+            inputs=[
+                io.String.Input(
+                    "text",
+                    tooltip="The input text or list of strings to be displayed and indexed.",
+                ),
+                io.Int.Input(
+                    "index",
+                    default=0,
+                    min=-100000000,
+                    max=100000000,
+                    tooltip=(
+                        "The index of the item. Positive numbers are clamped to the end. "
+                        "Negative numbers use reverse indexing (clamped to start if out of range)."
+                    ),
+                ),
+            ],
+            outputs=[
+                io.String.Output("selected_text"),
+            ],
+            is_input_list=True,
+            is_output_node=True,
+        )
+
+    @classmethod
+    def execute(cls, text, index) -> io.NodeOutput:
+        text_items = []
+        for item in _normalize_list(text):
+            if isinstance(item, list):
+                text_items.extend(item)
             else:
-                # Handle negative indexing
-                if idx < -num_items:
-                    # If out of negative range, clamp to the first element
-                    selected_text = flat_text[0]
-                else:
-                    # Use standard Python reverse indexing
-                    selected_text = flat_text[idx]
-        # else:
-        #     # Empty input case - should create corresponding boxes and forward original value on selection
-        #     # No special error handling needed beyond what's already in place
-        #     pass
+                text_items.append(item)
 
-        # Send the raw list to the frontend and return the selected string to output
-        return {"ui": {"text": text}, "result": (selected_text,)}
-    
+        idx_value = index[0] if isinstance(index, list) else index
+        selected_text = ""
+        if text_items:
+            if idx_value >= 0:
+                clamped_idx = min(idx_value, len(text_items) - 1)
+                selected_text = text_items[clamped_idx]
+            else:
+                if idx_value < -len(text_items):
+                    selected_text = text_items[0]
+                else:
+                    selected_text = text_items[idx_value]
+
+        return io.NodeOutput(selected_text, ui={"text": text_items})
+
     @classmethod
-    def IS_CHANGED(cls, text, index):
-        # Hash the string representation of the text to track changes
-        try:
-            return hashlib.md5((str(text) + str(index)).encode()).hexdigest()
-        except:
-            return ""
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return _hash_inputs(kwargs.get("text"), kwargs.get("index"))
+
+
+class TextJoiner(io.ComfyNode):
+    """Join a list of text strings into one string."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="AutoCaptionTextJoiner",
+            display_name="Text Joiner",
+            category="autocaption/text & utils",
+            description="Joins multiple text strings into a single string.",
+            inputs=[
+                io.String.Input("texts", tooltip="The list of text strings to join."),
+                io.String.Input(
+                    "separator",
+                    multiline=True,
+                    default="",
+                    tooltip="Separator string to place between each item.",
+                ),
+            ],
+            outputs=[
+                io.String.Output("text"),
+            ],
+            is_input_list=True,
+        )
+
+    @classmethod
+    def execute(cls, texts, separator) -> io.NodeOutput:
+        sep_value = separator[0] if isinstance(separator, list) else separator
+        items = []
+        for item in _normalize_list(texts):
+            if isinstance(item, list):
+                items.extend(item)
+            else:
+                items.append(item)
+        joined = sep_value.join(items)
+        return io.NodeOutput(joined)
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return _hash_inputs(kwargs.get("texts"), kwargs.get("separator"))

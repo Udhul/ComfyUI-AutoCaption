@@ -1,26 +1,24 @@
-import numpy as np
-from PIL import Image
-import os
-import folder_paths
-import uuid
-import hashlib
+import base64
 import configparser
-import json
 import logging
+import os
+import threading
 from contextlib import contextmanager
+from io import BytesIO
 from random import randint
 import atexit
 
+import numpy as np
+from PIL import Image
 import comfy.model_management as model_management
-from lmstudio import Client, Chat, prepare_image
+import comfy.utils as comfy_utils
+import requests
+
+from comfy_api.latest import io
 
 logger = logging.getLogger(__name__)
 
-# Setup config path in the same directory as the script
-# Using the module's directory instead of the original location
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lms_config.ini")
-
-# Global variable to reuse the client across the session
 _LMS_CLIENT_INSTANCE = None
 
 @contextmanager
@@ -32,225 +30,437 @@ def silence_lms_logs(level=logging.CRITICAL):
     finally:
         logging.disable(previous_level)
 
-def get_lms_client(port):
+
+def _get_base_url(host: str, port: int | str) -> str:
+    return f"http://{host}:{port}/api/v0"
+
+
+def get_lms_client(host: str, port: int):
     global _LMS_CLIENT_INSTANCE
     if _LMS_CLIENT_INSTANCE is None:
-        logger.info(f"LMS: Creating singleton client on port {port}")
+        from lmstudio import Client
         with silence_lms_logs():
-            _LMS_CLIENT_INSTANCE = Client(api_host=f"127.0.0.1:{port}")
+            _LMS_CLIENT_INSTANCE = Client(api_host=f"{host}:{port}")
     return _LMS_CLIENT_INSTANCE
+
 
 def cleanup_lms_client():
     """Close the global LM Studio client on shutdown."""
     global _LMS_CLIENT_INSTANCE
-    if _LMS_CLIENT_INSTANCE is not None:
-        try:
-            with silence_lms_logs():
-                _LMS_CLIENT_INSTANCE.close()
-        except:
-            pass
-        _LMS_CLIENT_INSTANCE = None
-    logger.info("LM Studio Client Closed")
+    if _LMS_CLIENT_INSTANCE is None:
+        return
+    try:
+        with silence_lms_logs():
+            _LMS_CLIENT_INSTANCE.close()
+    except Exception:
+        pass
+    _LMS_CLIENT_INSTANCE = None
 
-# Register the cleanup function to run when ComfyUI exits
+
 atexit.register(cleanup_lms_client)
 
-def get_config_port():
-    """Read the port from the ini file, default to 1234 if not found."""
+
+def get_config_settings() -> dict:
+    """Read LM Studio settings from the ini file."""
     config = configparser.ConfigParser()
     if os.path.exists(CONFIG_PATH):
         try:
             config.read(CONFIG_PATH)
-            return config.getint("LMStudio", "port", fallback=1234)
         except Exception:
-            return 1234
-    return 1234
+            return {"host": "127.0.0.1", "port": 1234}
+    section = config["LMStudio"] if config.has_section("LMStudio") else {}
+    host = section.get("host", "127.0.0.1")
+    port = section.get("port", 1234)
+    return {"host": host, "port": port}
 
-def save_config_port(port):
-    """Save the current port to the ini file."""
+
+def save_config_settings(host: str, port: int) -> None:
+    """Save the current host and port to the ini file."""
     config = configparser.ConfigParser()
     if not config.has_section("LMStudio"):
         config.add_section("LMStudio")
+    config.set("LMStudio", "host", str(host))
     config.set("LMStudio", "port", str(port))
     try:
         with open(CONFIG_PATH, "w") as configfile:
             config.write(configfile)
-    except Exception as e:
-        logger.warning(f"LMS: Error saving config: {e}")
+    except Exception as exc:
+        logger.warning("LMS: Error saving config: %s", exc)
+
 
 NO_CONNECTION_OPTION = "Start LM Studio Server & Refresh"
-NO_VL_MODELS_OPTION = "No Vision Language Models Found"
+NO_MODELS_OPTION = "No LLM or VLM Models Found"
+INFERENCE_MODES = ["per_image", "grouped"]
 
-def get_available_vl_models(port:str | int = 1234) -> list[str]:
-    """Get available vision language models. Return list of strings"""
+
+def get_available_models(host: str = "127.0.0.1", port: str | int = 1234) -> list[str]:
+    """Get available models with type/state info."""
     try:
-        # Use api client, allowing hot refresh if lm studio server connection
-        client = get_lms_client(port)
-        with silence_lms_logs():
-            available_models = client.list_downloaded_models()
-        vl_model_names = []
-        
-        for model in available_models:
-            # Find VL models
-            if hasattr(model, 'info') and getattr(model.info, 'vision', False):
-                # Populate list of model keys
-                try:
-                    vl_model_names.append(model.info.model_key)
-                except:
-                    continue
-        
-        if not vl_model_names:
-            return [NO_VL_MODELS_OPTION]
-        return vl_model_names
-    except Exception as e:
-        logger.error(f"LM Studio SDK Connection Error on port {port}: {e}")
+        base_url = _get_base_url(host, port)
+        response = requests.get(f"{base_url}/models", timeout=5)
+        response.raise_for_status()
+        payload = response.json()
+        models = payload.get("data", payload if isinstance(payload, list) else [])
+        options = []
+        for model in models:
+            model_id = model.get("id")
+            if not model_id:
+                continue
+            model_type = (model.get("type") or model.get("model_type") or "").lower()
+            if model_type not in {"llm", "vlm"}:
+                continue
+            state = model.get("state")
+            options.append(_format_model_option(model_id, model_type, state))
+        if not options:
+            return [NO_MODELS_OPTION]
+        return options
+    except Exception as exc:
+        logger.error("LM Studio connection error on port %s: %s", port, exc)
         return [NO_CONNECTION_OPTION]
 
 
-class LMStudioCaptioner:
-    def __init__(self):
-        pass
+class LMStudioCaptioner(io.ComfyNode):
+    """Captions images using (Vision) Language Models (VLM/LLM) via LM Studio."""
 
     @classmethod
-    def INPUT_TYPES(cls):
-        # Read the port from the persistent config file for the UI refresh
-        current_port = get_config_port()
-        models = get_available_vl_models(port=current_port)
-        return {
-            "required": {
-                "image": ("IMAGE", {"tooltip": "The input image(s) to be analyzed by the vision-language model."}),
-                "model_name": (models, {"default": models[-1] if models else "", "tooltip": "Select the Vision-Language (VL) model currently loaded or available in LM Studio."}),
-                "message": ("STRING", {
-                    "multiline": True, 
-                    "default": "Describe this image in one paragraph. Output the description raw text only. Nothing else.",
-                    "tooltip": "The message to the model: Prompt, instructions or question to ask the model about the image."
-                }),
-                "temperature": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 1.0, "step": 0.01, "display": "number", "tooltip": "Controls randomness: Lowering results in less random completions. As the temperature approaches zero, the model will become deterministic and repetitive."}),
-                "seed": ("INT", {"default": -1, "min": -1, "max": 0xffffffffffffffff, "tooltip": "The seed for the random number generator. Set to -1 for random."}),
-                "port": ("INT", {"default": current_port, "min": 1, "max": 65535, "tooltip": "The local port where the LM Studio server is running (default is 1234)."}),
-            },
-        }
+    def define_schema(cls) -> io.Schema:
+        settings = get_config_settings()
+        current_host = settings["host"]
+        current_port = settings["port"]
+        models = get_available_models(host=current_host, port=current_port)
+        default_model = models[-1] if models else ""
+        return io.Schema(
+            node_id="AutoCaptionLMStudioCaptioner",
+            display_name="LMStudio Captioner (Legacy)",
+            category="autocaption",
+            description=(
+                "Captions images using (Vision) Language Models (VLM/LLM) via LM Studio. "
+                "Supports text-only prompts, per-image batching, or grouped image inference."
+            ),
+            inputs=[
+                io.Image.Input(
+                    "IMAGE",
+                    tooltip="(Optional) The input image(s) to be analyzed by the vision-language model.",
+                    optional=True,
+                ),
+                io.Combo.Input(
+                    "model_name",
+                    options=models,
+                    default=default_model,
+                    display_name="Model",
+                    tooltip="Select a model available in LM Studio.",
+                ),
+                io.String.Input(
+                    "message",
+                    multiline=True,
+                    display_name="Text Prompt",
+                    default=(
+                        "Describe this image in one paragraph. Output the description raw text only. "
+                        "Nothing else."
+                    ),
+                    tooltip=(
+                        "The message to the model: Prompt, instructions or question to ask the model."
+                    ),
+                ),
+                io.Combo.Input(
+                    "inference_mode",
+                    options=INFERENCE_MODES,
+                    default="per_image",
+                    display_name="Inference Mode",
+                    tooltip=(
+                        "Choose how to dispatch requests: per_image runs once per image; "
+                        "grouped sends all images in a single request."
+                    ),
+                ),
+                io.Float.Input(
+                    "temperature",
+                    default=0.7,
+                    min=0.0,
+                    max=1.0,
+                    step=0.01,
+                    display_mode=io.NumberDisplay.number,
+                    tooltip=(
+                        "Controls randomness: Lowering results in less random completions. "
+                        "As the temperature approaches zero, the model will become deterministic and repetitive."
+                    ),
+                ),
+                io.Int.Input(
+                    "seed",
+                    default=0,
+                    min=0,
+                    max=0xFFFFFFFFFFFFFFFF,
+                    tooltip="The seed for the random number generator.",
+                ),
+                io.String.Input(
+                    "host",
+                    default=current_host,
+                    tooltip="The host where the LM Studio server is running.",
+                ),
+                io.Int.Input(
+                    "port",
+                    default=current_port,
+                    min=1,
+                    max=65535,
+                    tooltip="The local port where the LM Studio server is running (default is 1234).",
+                ),
+                io.Boolean.Input(
+                    "offload_models",
+                    default=True,
+                    display_name="Offload ComfyUI Models Before",
+                    tooltip="Offload ComfyUI models from VRAM before LM Studio inference.",
+                ),
+                io.Boolean.Input(
+                    "unload_model",
+                    default=True,
+                    display_name="Offload LM Studio Model After",
+                    tooltip="Offload the LM Studio model after the request completes to free VRAM.",
+                ),
+            ],
+            outputs=[
+                io.String.Output("captions", is_output_list=True),
+            ],
+            hidden=[io.Hidden.unique_id],
+            not_idempotent=True,
+        )
 
-    DESCRIPTION = "Captions images using Vision-Language Models (VLM) via LM Studio. Processes batches of images and returns a list of text descriptions."
-    RETURN_TYPES = ("STRING",)
-    OUTPUT_IS_LIST = (True,)
-    FUNCTION = "process_images"
-    CATEGORY = "autocaption/legacy"
-    RETURN_NAMES = ("captions",)
-    OUTPUT_TOOLTIPS = ("A list of generated text descriptions for each processed image.",)
-
-    def tensor_to_pil(self, image_tensor):
-        """Convert ComfyUI [H, W, C] tensor to PIL Image."""
-        # ComfyUI tensors is normally [B, H, W, C] - process one layer at a time
-        i = 255. * image_tensor.cpu().numpy()
+    @staticmethod
+    def tensor_to_pil(image_tensor):
+        i = 255.0 * image_tensor.cpu().numpy()
         i = np.clip(i, 0, 255).astype(np.uint8)
         return Image.fromarray(i)
 
-    def process_images(self, image, model_name, message, temperature, seed, port):
-        # Save the current port to the ini config for future refreshes
-        save_config_port(port)
-        
-        # Validate model-choice
-        if model_name in [NO_VL_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
-            raise ValueError(f"LM Studio integration not ready on port {port}. Check if LM Studio is running and has VL models downloaded.")
+    @classmethod
+    def validate_inputs(cls, **kwargs):
+        model_name, model_type = _extract_model_metadata(kwargs.get("model_name"))
+        port = kwargs.get("port")
+        host = (kwargs.get("host") or "").strip()
+        message = kwargs.get("message") or ""
+        image = kwargs.get("IMAGE")
+        if not host:
+            return "Host must be provided."
+        if model_name in [NO_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
+            return (
+                f"LM Studio integration not ready on port {port}. "
+                "Check if LM Studio is running and has models downloaded."
+            )
+        if model_type == "llm" and image is not None:
+            return "Selected model does not support images. Remove image input or choose a VLM."
+        if not message.strip() and image is None:
+            return "Provide at least one image or a non-empty message."
+        return True
 
-        # 1. Force offload ComfyUI models from VRAM to RAM
-        logger.info("LMS: Offloading ComfyUI models from VRAM to RAM to make space for VL model.")
-        model_management.unload_all_models()
+    @classmethod
+    def execute(
+        cls,
+        model_name,
+        message,
+        temperature,
+        seed,
+        host,
+        port,
+        unload_model,
+        offload_models,
+        inference_mode,
+        unique_id=None,
+        IMAGE=None,
+    ) -> io.NodeOutput:
+        save_config_settings(host, port)
+
+        model_name, model_type = _extract_model_metadata(model_name)
+        if model_type == "llm" and IMAGE is not None:
+            raise RuntimeError(
+                "Selected model does not support images. Remove image input or choose a VLM."
+            )
+
+        if offload_models:
+            logger.info(
+                "LMS: Offloading ComfyUI models from VRAM to RAM to make space for LM Studio model."
+            )
+            model_management.unload_all_models()
 
         results = []
-        model = None
-        client = get_lms_client(port) # Reuse existing client or create a new one
-        temp_dir = folder_paths.get_temp_directory() # Get ComfyUI temp directory for giving images to lm studio
-        
-        # Silence the crappy, overly verbose lmstudio logs
+        base_url = _get_base_url(host, port)
+        images = cls._normalize_images(IMAGE)
+        keep_model_in_ram = True # Keep lms model in system RAM when offloading from VRAM
+        total_steps = 1
+        if inference_mode == "per_image" and images:
+            total_steps = len(images)
+        progress = comfy_utils.ProgressBar(total_steps, node_id=unique_id)
+
         with silence_lms_logs():
             try:
-                # Prepare model config
-                batch_size = image.shape[0]
-                if seed == -1:
-                    seed = randint(0, 1_000_000_000)
+                image_groups = cls._build_image_groups(
+                    images,
+                    inference_mode=inference_mode,
+                )
+                if model_management.processing_interrupted():
+                    logger.info("LMS: Processing interrupted by user.")
+                    return io.NodeOutput(block_execution="Execution interrupted.")
 
-                # Set keep_model_in_ram as a flag here (can be made a widget later)
-                # This ensures the model stays in System RAM for fast reloading, but unloads from VRAM.
-                keep_model_in_ram = True 
-                
-                # TODO: We may want to be able to control which device the model is loaded to. Look into this class:
-                # class LlmLoadModelConfig(LMStudioStruct["LlmLoadModelConfigDict"], kw_only=True):
-                #     gpu: GpuSetting | None = None
-                # ->
-                # class GpuSetting(LMStudioStruct["GpuSettingDict"], kw_only=True):
-                #     ratio: LlmLlamaAccelerationOffloadRatio | None = None
-                #     main_gpu: int | None = field(name="mainGpu", default=None)
-                #     split_strategy: LlmSplitStrategy | None = field(name="splitStrategy", default=None)
-                #     disabled_gpus: Sequence[int] | None = field(name="disabledGpus", default=None)
-                model_config = {
-                    "seed": seed,
-                    "keepModelInMemory": keep_model_in_ram
-                }
-
-                # Load model with params
-                model = client.llm.model(model_name, config=model_config)
-
-                # Batch processing (image tensor is [B, H, W, C])
-                for i in range(batch_size):
-                    temp_file_path = None
+                for group_index, image_group in enumerate(image_groups):
                     try:
-                        pil_img = self.tensor_to_pil(image[i])
-                        
-                        # Generate a unique filename in ComfyUI temp folder
-                        file_name = f"lms_vlm_temp_{uuid.uuid4()}.png"
-                        temp_file_path = os.path.join(temp_dir, file_name)
-                        
-                        # Save image to temp path
-                        pil_img.save(temp_file_path, format='PNG')
-                        
-                        # Prepare image for sdk using the absolute file path
-                        image_handle = prepare_image(temp_file_path)
-                        
-                        # Start fresh chat and add message with image handle
-                        chat = Chat()
-                        chat.add_user_message(message, images=[image_handle])
-                        
-                        # Prepare config with temperature and seed
-                        prediction_config = {"temperature": temperature}
-                        
-                        # Send chat object to model with config
-                        response = model.respond(chat, config=prediction_config)
-                        
-                        # Ensure we actually got content back before appending
-                        if response and hasattr(response, 'content'):
-                            results.append(str(response.content))
-                        else:
-                            results.append("Error: Model returned empty content")
+                        if model_management.processing_interrupted():
+                            logger.info("LMS: Processing interrupted by user.")
+                            return io.NodeOutput(block_execution="Execution interrupted.")
+                        messages = cls._build_messages(message, image_group)
+                        payload = {
+                            "model": model_name,
+                            "messages": messages,
+                            "temperature": temperature,
+                            "seed": seed,
+                            "keepModelInMemory": keep_model_in_ram
+                        }
+                        response = cls._post_with_interrupt(
+                            f"{base_url}/chat/completions",
+                            payload,
+                        )
+                        if response is None:
+                            logger.info("LMS: Processing interrupted by user.")
+                            raise model_management.InterruptProcessingException()
+                        response.raise_for_status()
+                        data = response.json()
+                        content = (
+                            data.get("choices", [{}])[0]
+                            .get("message", {})
+                            .get("content")
+                        )
+                        if model_management.processing_interrupted():
+                            logger.info("LMS: Processing interrupted by user.")
+                            raise model_management.InterruptProcessingException()
+                        if not content:
+                            raise RuntimeError("Model returned empty content.")
+                        results.append(str(content))
+                        progress.update_absolute(group_index + 1)
+                    except model_management.InterruptProcessingException:
+                        raise
+                    except Exception as exc:
+                        logger.error("LMS: Error processing request %s: %s", group_index, exc)
+                        raise RuntimeError(f"LM Studio Error: {exc}") from exc
 
-                    except Exception as e:
-                        logger.error(f"LMS: Error processing image {i}: {e}")
-                        results.append(f"Error: {str(e)}")
-                    finally:
-                        # Cleanup temporary file immediately after use
-                        if temp_file_path and os.path.exists(temp_file_path):
-                            try:
-                                os.remove(temp_file_path)
-                            except Exception as e:
-                                logger.warning(f"LMS: Could not remove temp file: {e}")
-
-            except Exception as e:
-                # Catch outer errors (connection, model loading) and log them
-                logger.error(f"LMS: Fatal error in process_images: {e}")
-                raise RuntimeError(f"LM Studio Error: {e}")
-
+            except model_management.InterruptProcessingException:
+                raise
+            except Exception as exc:
+                logger.error("LMS: Fatal error in process_images: %s", exc)
+                raise RuntimeError(f"LM Studio Error: {exc}")
             finally:
-                # Release VRAM immediately TODO: We may want to control whether to unload with a widget setting.
-                if model is not None:
-                    try:
-                        logger.info(f"LMS: Unloading {model_name} from VRAM...")
-                        model.unload()
-                    except Exception as e:
-                        logger.warning(f"LMS: Failed to unload model: {e}")
+                if unload_model:
+                    cls._unload_model(host, port, model_name)
 
-        # Ensure we return a valid list even if something went wrong internally
         if not results:
             raise RuntimeError("LMS: Process finished but returned no results. Check LM Studio logs.")
 
-        return (results,)
+        return io.NodeOutput(results)
+
+    @classmethod
+    def _post_with_interrupt(cls, url: str, payload: dict):
+        result = {"response": None, "error": None}
+
+        def run_request():
+            try:
+                result["response"] = requests.post(
+                    url,
+                    json=payload,
+                    timeout=120,
+                )
+            except Exception as exc:
+                result["error"] = exc
+
+        thread = threading.Thread(target=run_request, daemon=True)
+        thread.start()
+
+        while thread.is_alive():
+            if model_management.processing_interrupted():
+                return None
+            thread.join(0.1)
+
+        if result["error"]:
+            raise result["error"]
+        return result["response"]
+
+    @classmethod
+    def _build_messages(cls, message: str, image_group):
+        text = (message or "").strip()
+        if not image_group:
+            return [{"role": "user", "content": text}]
+        content = []
+        if text:
+            content.append({"type": "text", "text": text})
+        for image_tensor in image_group:
+            data_uri = cls._tensor_to_data_uri(image_tensor)
+            content.append({"type": "image_url", "image_url": {"url": data_uri}})
+        return [{"role": "user", "content": content}]
+
+    @classmethod
+    def _tensor_to_data_uri(cls, image_tensor) -> str:
+        pil_img = cls.tensor_to_pil(image_tensor)
+        buffer = BytesIO()
+        pil_img.save(buffer, format="PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
+        return f"data:image/png;base64,{encoded}"
+
+    @classmethod
+    def _normalize_images(cls, image):
+        if image is None:
+            return []
+        if isinstance(image, list):
+            images = []
+            for item in image:
+                images.extend(cls._normalize_images(item))
+            return images
+        if hasattr(image, "shape") and len(image.shape) == 4:
+            return [image[i] for i in range(image.shape[0])]
+        return [image]
+
+    @classmethod
+    def _build_image_groups(cls, images, inference_mode: str):
+        if not images:
+            return [[]]
+        if inference_mode == "per_image":
+            return [[image] for image in images]
+        return [images]
+
+    @classmethod
+    def _unload_model(cls, host: str, port: int, model_name: str) -> None:
+        if host not in {"127.0.0.1", "localhost"}:
+            logger.info("LMS: Skipping unload for remote host.")
+            return
+        try:
+            client = get_lms_client(host, port)
+            with silence_lms_logs():
+                client.llm.model(model_name).unload()
+            logger.info("LMS: Unloaded model %s via SDK fallback.", model_name)
+        except Exception as exc:
+            logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
+
+        free_memory_fn = getattr(model_management, "get_free_memory", None)
+        total_memory_fn = getattr(model_management, "get_total_memory", None)
+        if callable(free_memory_fn):
+            try:
+                free_mem = free_memory_fn()
+                total_mem = total_memory_fn() if callable(total_memory_fn) else None
+                if total_mem:
+                    return free_mem < total_mem * 0.2
+                return free_mem < 2 * 1024**3
+            except Exception:
+                return True
+        return True
+
+
+def _format_model_option(model_id: str, model_type: str | None, state: str | None) -> str:
+        model_type = model_type or "unknown"
+        return f"{model_id} [{model_type}]"
+
+
+def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:
+    if not option:
+        return "", None
+    if option in [NO_MODELS_OPTION, NO_CONNECTION_OPTION]:
+        return option, None
+    base, _, meta = option.partition(" [")
+    model_type = None
+    if meta:
+        meta = meta.rstrip("]")
+        parts = [part.strip() for part in meta.split(",")]
+        if parts:
+            model_type = parts[0] or None
+    return base, model_type

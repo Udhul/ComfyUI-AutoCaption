@@ -1,29 +1,29 @@
-# Main package initialization
-from .nodes.text_utils import TextAdder, TextReplacer, ShowText
+from comfy_api.latest import ComfyExtension, io
+
+from .nodes.text_utils import TextAdder, TextJoiner, TextReplacer, ShowText
 from .nodes.inference import Inference
 from .nodes.legacy_lms import LMStudioCaptioner
 from .nodes.utils import PrintText, ListItemSelector
 
 WEB_DIRECTORY = "./js"
 
-NODE_CLASS_MAPPINGS = {
-    "AutoCaptionTextAdder": TextAdder,
-    "AutoCaptionTextReplacer": TextReplacer,
-    "AutoCaptionShowText": ShowText,
-    "AutoCaptionInference": Inference,
-    "AutoCaptionLMStudioCaptioner": LMStudioCaptioner,
-    "AutoCaptionPrintText": PrintText,
-    "AutoCaptionListItemSelector": ListItemSelector
-}
 
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "AutoCaptionTextAdder": "Text Adder",
-    "AutoCaptionTextReplacer": "Text Replacer",
-    "AutoCaptionShowText": "Show Text",
-    "AutoCaptionInference": "Inference",
-    "AutoCaptionLMStudioCaptioner": "Image Captioner (Legacy)",
-    "AutoCaptionPrintText": "Print Text (Console Debug)",
-    "AutoCaptionListItemSelector": "Select List Item"
-}
+class AutoCaptionExtension(ComfyExtension):
+    async def get_node_list(self) -> list[type[io.ComfyNode]]:
+        return [
+            TextAdder,
+            TextJoiner,
+            TextReplacer,
+            ShowText,
+            Inference,
+            LMStudioCaptioner,
+            PrintText,
+            ListItemSelector,
+        ]
 
-__all__ = ['NODE_CLASS_MAPPINGS', 'NODE_DISPLAY_NAME_MAPPINGS', 'WEB_DIRECTORY']
+
+async def comfy_entrypoint() -> ComfyExtension:
+    return AutoCaptionExtension()
+
+
+__all__ = ["WEB_DIRECTORY", "AutoCaptionExtension", "comfy_entrypoint"]
