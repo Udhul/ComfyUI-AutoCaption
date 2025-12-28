@@ -58,23 +58,26 @@ def cleanup_lms_client():
 atexit.register(cleanup_lms_client)
 
 
-def get_config_port() -> int:
-    """Read the port from the ini file, default to 1234 if not found."""
+def get_config_settings() -> dict:
+    """Read LM Studio settings from the ini file."""
     config = configparser.ConfigParser()
     if os.path.exists(CONFIG_PATH):
         try:
             config.read(CONFIG_PATH)
-            return config.getint("LMStudio", "port", fallback=1234)
         except Exception:
-            return 1234
-    return 1234
+            return {"host": "127.0.0.1", "port": 1234}
+    section = config["LMStudio"] if config.has_section("LMStudio") else {}
+    host = section.get("host", "127.0.0.1")
+    port = section.getint("port", fallback=1234) if hasattr(section, "getint") else 1234
+    return {"host": host, "port": port}
 
 
-def save_config_port(port: int) -> None:
-    """Save the current port to the ini file."""
+def save_config_settings(host: str, port: int) -> None:
+    """Save the current host and port to the ini file."""
     config = configparser.ConfigParser()
     if not config.has_section("LMStudio"):
         config.add_section("LMStudio")
+    config.set("LMStudio", "host", str(host))
     config.set("LMStudio", "port", str(port))
     try:
         with open(CONFIG_PATH, "w") as configfile:
@@ -119,8 +122,10 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        current_port = get_config_port()
-        models = get_available_vl_models(port=current_port)
+        settings = get_config_settings()
+        current_host = settings["host"]
+        current_port = settings["port"]
+        models = get_available_vl_models(host=current_host, port=current_port)
         default_model = models[-1] if models else ""
         return io.Schema(
             node_id="AutoCaptionLMStudioCaptioner",
@@ -186,7 +191,7 @@ class LMStudioCaptioner(io.ComfyNode):
                 ),
                 io.String.Input(
                     "host",
-                    default="127.0.0.1",
+                    default=current_host,
                     tooltip="The host where the LM Studio server is running.",
                 ),
                 io.Int.Input(
@@ -255,7 +260,7 @@ class LMStudioCaptioner(io.ComfyNode):
         inference_mode,
         IMAGE=None,
     ) -> io.NodeOutput:
-        save_config_port(port)
+        save_config_settings(host, port)
 
         model_name, model_type = _extract_model_metadata(model_name)
         if model_type == "llm" and IMAGE is not None:
