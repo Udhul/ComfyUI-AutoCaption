@@ -262,6 +262,9 @@ class StructuredOutputRenderer(io.ComfyNode):
                 )
                 if coords is None:
                     continue
+                coords = cls._clamp_box(coords, width, height)
+                if coords is None:
+                    continue
                 draw.rectangle(coords, outline=outline, width=2)
                 if label:
                     cls._draw_label(draw, coords[0], coords[1], label, font, outline)
@@ -631,3 +634,19 @@ class StructuredOutputRenderer(io.ComfyNode):
             mask_img = mask_img.resize((width, height), resample=Image.NEAREST)
             mask = np.asarray(mask_img).astype(np.float32) / 255.0
         return mask
+
+    @staticmethod
+    def _clamp_box(coords: Iterable[float], width: int, height: int) -> tuple[int, int, int, int] | None:
+        try:
+            x1, y1, x2, y2 = coords
+        except (TypeError, ValueError):
+            return None
+        x1 = max(0, min(int(round(x1)), width - 1))
+        y1 = max(0, min(int(round(y1)), height - 1))
+        x2 = max(0, min(int(round(x2)), width - 1))
+        y2 = max(0, min(int(round(y2)), height - 1))
+        if x2 <= x1:
+            x2 = min(width - 1, x1 + 1)
+        if y2 <= y1:
+            y2 = min(height - 1, y1 + 1)
+        return x1, y1, x2, y2
