@@ -61,8 +61,8 @@ class StructuredOutputRenderer(io.ComfyNode):
                 ),
             ],
             outputs=[
-                io.Image.Output("image_out", display_name="IMAGE", is_output_list=True),
-                any_type.Output("data_out", display_name="DATA", is_output_list=True),
+                io.Image.Output("image_out", display_name="IMAGE"),
+                any_type.Output("data_out", display_name="DATA"),
             ],
             is_input_list=True,
         )
