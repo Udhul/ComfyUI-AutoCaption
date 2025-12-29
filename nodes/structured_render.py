@@ -219,7 +219,8 @@ class StructuredOutputRenderer(io.ComfyNode):
                         cls._draw_label(draw, 4, 4 + (idx * 12), label, font, outline)
 
         composed = Image.alpha_composite(base_image, overlay).convert("RGB")
-        return cls._pil_to_tensor(composed)
+        tensor = cls._pil_to_tensor(composed)
+        return tensor.to(device=image_tensor.device, dtype=image_tensor.dtype)
 
     @staticmethod
     def _draw_label(draw: ImageDraw.ImageDraw, x: float, y: float, label: str, font, color):
@@ -374,14 +375,20 @@ class StructuredOutputRenderer(io.ComfyNode):
 
     @staticmethod
     def _tensor_to_pil(image_tensor) -> Image.Image:
-        array = image_tensor.cpu().numpy()
+        array = image_tensor.detach().cpu().numpy()
+        if array.ndim == 3 and array.shape[0] in {1, 3, 4} and array.shape[2] not in {1, 3, 4}:
+            array = np.moveaxis(array, 0, -1)
         if array.dtype != np.uint8:
             array = np.clip(array * 255.0, 0, 255).astype(np.uint8)
+        if array.ndim == 2:
+            return Image.fromarray(array, mode="L")
         return Image.fromarray(array)
 
     @staticmethod
     def _pil_to_tensor(image: Image.Image):
         array = np.asarray(image).astype(np.float32) / 255.0
+        if array.ndim == 2:
+            array = array[..., None]
         return torch.from_numpy(array)
 
     @staticmethod
