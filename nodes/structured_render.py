@@ -2,6 +2,7 @@ import json
 import ast
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, List, Dict, Tuple, Optional
 
 import numpy as np
