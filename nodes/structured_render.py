@@ -3,6 +3,7 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import Any, Iterable
+import re
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -33,7 +34,10 @@ _POLYGON_KEYS = {
 }
 _MASK_KEYS = {"mask", "masks"}
 _POINT_KEYS = {"point", "points", "keypoint", "keypoints"}
-_LABEL_KEYS = {"label", "labels", "class", "classes", "name", "names", "text"}
+_LABEL_KEYS = {"label", "labels", "class", "classes", "name", "names", "text", "category"}
+
+BBOX_FORMATS = ["auto", "xyxy", "xywh", "ltrb", "edge_padding"]
+COORD_MODES = ["auto", "absolute", "normalized"]
 
 
 class StructuredOutputRenderer(io.ComfyNode):
@@ -59,6 +63,25 @@ class StructuredOutputRenderer(io.ComfyNode):
                     multiline=True,
                     tooltip="Structured data text or list of texts to interpret.",
                 ),
+                io.Combo.Input(
+                    "bbox_format",
+                    options=BBOX_FORMATS,
+                    default="auto",
+                    display_name="BBox Format",
+                    tooltip=(
+                        "Interpretation for 4-value boxes. auto attempts to infer; "
+                        "xyxy is [x1,y1,x2,y2], xywh is [x,y,width,height], "
+                        "ltrb is [left,top,right,bottom], edge_padding is [left,top,right,bottom] "
+                        "where right/bottom are distances from the image edges."
+                    ),
+                ),
+                io.Combo.Input(
+                    "coord_mode",
+                    options=COORD_MODES,
+                    default="auto",
+                    display_name="Coordinate Mode",
+                    tooltip="How to interpret numeric coordinates: auto, absolute pixels, or normalized 0-1.",
+                ),
             ],
             outputs=[
                 io.Image.Output("image_out", display_name="IMAGE"),
@@ -68,9 +91,11 @@ class StructuredOutputRenderer(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, IMAGE, text) -> io.NodeOutput:
+    def execute(cls, IMAGE, text, bbox_format, coord_mode) -> io.NodeOutput:
         images = cls._normalize_images(IMAGE)
         texts = cls._normalize_texts(text)
+        bbox_format = bbox_format[0] if isinstance(bbox_format, list) else bbox_format
+        coord_mode = coord_mode[0] if isinstance(coord_mode, list) else coord_mode
         if not images:
             parsed = [cls._parse_structured(item) for item in texts]
             return io.NodeOutput([], parsed)
@@ -85,7 +110,12 @@ class StructuredOutputRenderer(io.ComfyNode):
             image_tensor = images[min(idx, len(images) - 1)]
             text_item = texts[min(idx, len(texts) - 1)] if texts else ""
             parsed = cls._parse_structured(text_item)
-            rendered = cls._render_overlays(image_tensor, parsed)
+            rendered = cls._render_overlays(
+                image_tensor,
+                parsed,
+                bbox_format=bbox_format,
+                coord_mode=coord_mode,
+            )
             output_images.append(rendered)
             output_data.append(parsed)
         return io.NodeOutput(output_images, output_data)
@@ -122,6 +152,10 @@ class StructuredOutputRenderer(io.ComfyNode):
         raw = str(text).strip()
         if not raw:
             return None
+        raw = StructuredOutputRenderer._strip_code_fences(raw)
+        jsonl = StructuredOutputRenderer._parse_json_lines(raw)
+        if jsonl is not None:
+            return jsonl
         for parser in (json.loads, ast.literal_eval):
             try:
                 return parser(raw)
@@ -136,6 +170,31 @@ class StructuredOutputRenderer(io.ComfyNode):
                     continue
         logger.warning("Structured render: Could not parse text payload.")
         return raw
+
+    @staticmethod
+    def _strip_code_fences(text: str) -> str:
+        match = re.search(r"```(?:json|python|yaml)?\\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
+        if match:
+            return match.group(1).strip()
+        return text
+
+    @staticmethod
+    def _parse_json_lines(text: str) -> list | None:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if len(lines) <= 1:
+            return None
+        parsed = []
+        for line in lines:
+            if not line or line[0] not in "[{":
+                return None
+            try:
+                parsed.append(json.loads(line))
+            except Exception:
+                try:
+                    parsed.append(ast.literal_eval(line))
+                except Exception:
+                    return None
+        return parsed
 
     @staticmethod
     def _extract_balanced(text: str) -> str | None:
@@ -169,9 +228,10 @@ class StructuredOutputRenderer(io.ComfyNode):
         return None
 
     @classmethod
-    def _render_overlays(cls, image_tensor, parsed: Any):
+    def _render_overlays(cls, image_tensor, parsed: Any, bbox_format: str, coord_mode: str):
         shapes = []
-        cls._collect_shapes(parsed, shapes, None)
+        label_map = cls._build_label_map(parsed)
+        cls._collect_shapes(parsed, shapes, None, label_map)
         if not shapes:
             return image_tensor
         base_image = cls._tensor_to_pil(image_tensor).convert("RGBA")
@@ -193,18 +253,26 @@ class StructuredOutputRenderer(io.ComfyNode):
             outline = color[:3] + (255,)
             label = shape.label
             if shape.kind == "bbox":
-                coords = cls._normalize_coords(shape.coords, width, height)
+                coords = cls._normalize_coords(
+                    shape.coords,
+                    width,
+                    height,
+                    coord_mode=coord_mode,
+                    bbox_format=bbox_format,
+                )
+                if coords is None:
+                    continue
                 draw.rectangle(coords, outline=outline, width=2)
                 if label:
                     cls._draw_label(draw, coords[0], coords[1], label, font, outline)
             elif shape.kind == "polygon":
-                points = cls._normalize_points(shape.coords, width, height)
+                points = cls._normalize_points(shape.coords, width, height, coord_mode=coord_mode)
                 if len(points) >= 3:
                     draw.polygon(points, outline=outline, fill=color)
                     if label:
                         cls._draw_label(draw, points[0][0], points[0][1], label, font, outline)
             elif shape.kind == "point":
-                x, y = cls._normalize_point(shape.coords, width, height)
+                x, y = cls._normalize_point(shape.coords, width, height, coord_mode=coord_mode)
                 radius = 4
                 draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color, outline=outline)
                 if label:
@@ -234,52 +302,53 @@ class StructuredOutputRenderer(io.ComfyNode):
         draw.text((x + padding, y - text_height - padding), text, fill=color, font=font)
 
     @classmethod
-    def _collect_shapes(cls, data: Any, shapes: list[Shape], inherited_label: Any):
+    def _collect_shapes(
+        cls,
+        data: Any,
+        shapes: list[Shape],
+        inherited_label: Any,
+        label_map: dict[int, str],
+    ):
         if data is None:
             return
         if isinstance(data, dict):
-            label_value = None
-            for key in _LABEL_KEYS:
-                if key in data:
-                    label_value = data[key]
-                    break
-            label = label_value if label_value is not None else inherited_label
+            label = cls._extract_label(data, inherited_label, label_map)
             for key in _BBOX_KEYS:
                 if key in data:
-                    cls._add_bboxes(data[key], label, shapes)
+                    cls._add_bboxes(data[key], label, shapes, label_map)
             for key in _POLYGON_KEYS:
                 if key in data:
-                    cls._add_polygons(data[key], label, shapes)
+                    cls._add_polygons(data[key], label, shapes, label_map)
             for key in _MASK_KEYS:
                 if key in data:
-                    cls._add_masks(data[key], label, shapes)
+                    cls._add_masks(data[key], label, shapes, label_map)
             for key in _POINT_KEYS:
                 if key in data:
-                    cls._add_points(data[key], label, shapes)
+                    cls._add_points(data[key], label, shapes, label_map)
             for key, value in data.items():
                 if key in _LABEL_KEYS | _BBOX_KEYS | _POLYGON_KEYS | _MASK_KEYS | _POINT_KEYS:
                     continue
-                cls._collect_shapes(value, shapes, label)
+                cls._collect_shapes(value, shapes, label, label_map)
             return
         if isinstance(data, list):
             if cls._is_bbox(data):
-                cls._add_bboxes(data, inherited_label, shapes)
+                cls._add_bboxes(data, inherited_label, shapes, label_map)
                 return
             if cls._is_polygon(data):
-                cls._add_polygons(data, inherited_label, shapes)
+                cls._add_polygons(data, inherited_label, shapes, label_map)
                 return
             if cls._is_point(data):
-                cls._add_points(data, inherited_label, shapes)
+                cls._add_points(data, inherited_label, shapes, label_map)
                 return
             if cls._is_mask(data):
-                cls._add_masks(data, inherited_label, shapes)
+                cls._add_masks(data, inherited_label, shapes, label_map)
                 return
             for item in data:
-                cls._collect_shapes(item, shapes, inherited_label)
+                cls._collect_shapes(item, shapes, inherited_label, label_map)
             return
 
     @classmethod
-    def _add_bboxes(cls, data: Any, label: Any, shapes: list[Shape]):
+    def _add_bboxes(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_bbox(data):
             shapes.append(Shape("bbox", data, cls._label_for_index(label, 0)))
             return
@@ -288,10 +357,12 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_bbox(item):
                     shapes.append(Shape("bbox", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label)
+                    cls._collect_shapes(item, shapes, label, label_map)
+        if isinstance(data, dict):
+            shapes.append(Shape("bbox", data, cls._label_for_index(label, 0)))
 
     @classmethod
-    def _add_polygons(cls, data: Any, label: Any, shapes: list[Shape]):
+    def _add_polygons(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_polygon(data):
             shapes.append(Shape("polygon", data, cls._label_for_index(label, 0)))
             return
@@ -300,10 +371,12 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_polygon(item):
                     shapes.append(Shape("polygon", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label)
+                    cls._collect_shapes(item, shapes, label, label_map)
+        if isinstance(data, dict):
+            shapes.append(Shape("polygon", data, cls._label_for_index(label, 0)))
 
     @classmethod
-    def _add_masks(cls, data: Any, label: Any, shapes: list[Shape]):
+    def _add_masks(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_mask(data):
             shapes.append(Shape("mask", data, cls._label_for_index(label, 0)))
             return
@@ -312,10 +385,12 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_mask(item):
                     shapes.append(Shape("mask", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label)
+                    cls._collect_shapes(item, shapes, label, label_map)
+        if isinstance(data, dict):
+            shapes.append(Shape("mask", data, cls._label_for_index(label, 0)))
 
     @classmethod
-    def _add_points(cls, data: Any, label: Any, shapes: list[Shape]):
+    def _add_points(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_point(data):
             shapes.append(Shape("point", data, cls._label_for_index(label, 0)))
             return
@@ -324,7 +399,9 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_point(item):
                     shapes.append(Shape("point", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label)
+                    cls._collect_shapes(item, shapes, label, label_map)
+        if isinstance(data, dict):
+            shapes.append(Shape("point", data, cls._label_for_index(label, 0)))
 
     @staticmethod
     def _label_for_index(label: Any, index: int) -> str | None:
@@ -339,20 +416,65 @@ class StructuredOutputRenderer(io.ComfyNode):
         return isinstance(value, (int, float)) and not isinstance(value, bool)
 
     @classmethod
+    def _build_label_map(cls, data: Any) -> dict[int, str]:
+        if not isinstance(data, dict):
+            return {}
+        categories = data.get("categories") or data.get("category")
+        if isinstance(categories, dict):
+            categories = categories.values()
+        if not isinstance(categories, list):
+            categories = []
+        label_map: dict[int, str] = {}
+        for item in categories:
+            if isinstance(item, dict):
+                category_id = item.get("id") or item.get("category_id")
+                name = item.get("name") or item.get("label")
+                if name:
+                    try:
+                        label_map[int(category_id)] = str(name)
+                    except (TypeError, ValueError):
+                        continue
+        explicit_map = data.get("label_map")
+        if isinstance(explicit_map, dict):
+            for key, value in explicit_map.items():
+                if value:
+                    try:
+                        label_map[int(key)] = str(value)
+                    except (TypeError, ValueError):
+                        continue
+        return label_map
+
+    @classmethod
+    def _extract_label(cls, data: dict, inherited_label: Any, label_map: dict[int, str]):
+        for key in _LABEL_KEYS:
+            if key in data:
+                return data[key]
+        category_id = data.get("category_id")
+        try:
+            category_id_int = int(category_id)
+        except (TypeError, ValueError):
+            category_id_int = None
+        if category_id_int is not None and category_id_int in label_map:
+            return label_map[category_id_int]
+        return inherited_label
+
+    @classmethod
     def _is_bbox(cls, data: Any) -> bool:
-        return (
-            isinstance(data, list)
-            and len(data) == 4
-            and all(cls._is_number(value) for value in data)
-        )
+        if isinstance(data, list) and len(data) == 4 and all(cls._is_number(value) for value in data):
+            return True
+        if isinstance(data, dict):
+            keys = {key.lower() for key in data.keys()}
+            return bool({"x", "y", "w", "h"} <= keys or {"x1", "y1", "x2", "y2"} <= keys)
+        return False
 
     @classmethod
     def _is_point(cls, data: Any) -> bool:
-        return (
-            isinstance(data, list)
-            and len(data) == 2
-            and all(cls._is_number(value) for value in data)
-        )
+        if isinstance(data, list) and len(data) == 2 and all(cls._is_number(value) for value in data):
+            return True
+        if isinstance(data, dict):
+            keys = {key.lower() for key in data.keys()}
+            return bool({"x", "y"} <= keys)
+        return False
 
     @classmethod
     def _is_polygon(cls, data: Any) -> bool:
@@ -392,33 +514,90 @@ class StructuredOutputRenderer(io.ComfyNode):
         return torch.from_numpy(array)
 
     @staticmethod
-    def _normalize_coords(coords: Iterable[float], width: int, height: int):
-        values = list(coords)
-        if values and all(0 <= value <= 1 for value in values):
+    def _normalize_coords(
+        cls,
+        coords: Any,
+        width: int,
+        height: int,
+        coord_mode: str,
+        bbox_format: str,
+    ) -> tuple[float, float, float, float] | None:
+        format_hint = bbox_format
+        values: list[float] | None = None
+        if isinstance(coords, dict):
+            keys = {key.lower() for key in coords.keys()}
+            if {"x", "y", "w", "h"} <= keys:
+                format_hint = "xywh" if bbox_format == "auto" else bbox_format
+                values = [coords["x"], coords["y"], coords["w"], coords["h"]]
+            elif {"x1", "y1", "x2", "y2"} <= keys:
+                format_hint = "xyxy" if bbox_format == "auto" else bbox_format
+                values = [coords["x1"], coords["y1"], coords["x2"], coords["y2"]]
+            elif {"left", "top", "right", "bottom"} <= keys:
+                format_hint = "ltrb" if bbox_format == "auto" else bbox_format
+                values = [coords["left"], coords["top"], coords["right"], coords["bottom"]]
+        elif isinstance(coords, Iterable):
+            values = list(coords)
+
+        if values is None or len(values) != 4:
+            return None
+
+        mode = coord_mode
+        if mode == "auto":
+            mode = "normalized" if all(0 <= value <= 1 for value in values) else "absolute"
+
+        if mode == "normalized":
             values = [
                 values[0] * width,
                 values[1] * height,
                 values[2] * width,
                 values[3] * height,
             ]
-        return tuple(values)
+
+        inferred_format = format_hint
+        if inferred_format == "auto":
+            if values[2] > values[0] and values[3] > values[1]:
+                inferred_format = "xyxy"
+            else:
+                inferred_format = "xywh"
+
+        x1 = y1 = x2 = y2 = 0.0
+        if inferred_format == "xyxy":
+            x1, y1, x2, y2 = values
+        elif inferred_format == "xywh":
+            x1, y1, w, h = values
+            x2, y2 = x1 + w, y1 + h
+        elif inferred_format == "ltrb":
+            x1, y1, x2, y2 = values
+        elif inferred_format == "edge_padding":
+            left, top, right, bottom = values
+            x1, y1 = left, top
+            x2, y2 = width - right, height - bottom
+
+        return float(x1), float(y1), float(x2), float(y2)
 
     @staticmethod
-    def _normalize_point(point: Iterable[float], width: int, height: int):
-        x, y = point
-        if 0 <= x <= 1 and 0 <= y <= 1:
+    def _normalize_point(point: Any, width: int, height: int, coord_mode: str):
+        if isinstance(point, dict):
+            x, y = point.get("x"), point.get("y")
+        else:
+            x, y = point
+        if x is None or y is None:
+            return 0.0, 0.0
+        if coord_mode == "normalized" or (
+            coord_mode == "auto" and 0 <= x <= 1 and 0 <= y <= 1
+        ):
             return x * width, y * height
         return x, y
 
     @classmethod
-    def _normalize_points(cls, points: Any, width: int, height: int):
+    def _normalize_points(cls, points: Any, width: int, height: int, coord_mode: str):
         if not isinstance(points, list):
             return []
         if points and all(cls._is_number(value) for value in points):
             point_pairs = list(zip(points[0::2], points[1::2]))
         else:
             point_pairs = points
-        return [cls._normalize_point(point, width, height) for point in point_pairs]
+        return [cls._normalize_point(point, width, height, coord_mode) for point in point_pairs]
 
     @classmethod
     def _normalize_mask(cls, data: Any, width: int, height: int) -> np.ndarray | None:
