@@ -97,7 +97,9 @@ class StructuredOutputRenderer(io.ComfyNode):
         texts = cls._normalize_texts(text)
         bbox_format = bbox_format[0] if isinstance(bbox_format, list) else bbox_format
         coord_mode = coord_mode[0] if isinstance(coord_mode, list) else coord_mode
+        
         if not images:
+            # If no images, just parse text to data
             parsed = [cls._parse_structured(item) for item in texts]
             return io.NodeOutput([], parsed)
 
@@ -299,13 +301,26 @@ class StructuredOutputRenderer(io.ComfyNode):
     @staticmethod
     def _draw_label(draw: ImageDraw.ImageDraw, x: float, y: float, label: str, font, color):
         text = str(label)
-        text_width, text_height = draw.textsize(text, font=font)
+        # Use textbbox if available (Pillow >= 10), fallback to textsize
+        try:
+            left, top, right, bottom = draw.textbbox((x, y), text, font=font)
+            text_width = right - left
+            text_height = bottom - top
+        except AttributeError:
+            text_width, text_height = draw.textsize(text, font=font)
+            
         padding = 2
+        # Ensure label draws inside image if close to top
+        if y - text_height - padding * 2 < 0:
+            y_pos = y
+        else:
+            y_pos = y - text_height - padding * 2
+            
         draw.rectangle(
-            (x, y - text_height - padding * 2, x + text_width + padding * 2, y),
+            (x, y_pos, x + text_width + padding * 2, y_pos + text_height + padding * 2),
             fill=(0, 0, 0, 160),
         )
-        draw.text((x + padding, y - text_height - padding), text, fill=color, font=font)
+        draw.text((x + padding, y_pos + padding), text, fill=color, font=font)
 
     @classmethod
     def _collect_shapes(
@@ -331,6 +346,8 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if isinstance(annotations, list):
                     for item in annotations:
                         stack.append((item, current_label))
+                
+                # Check specific keys and handle them
                 for key in _BBOX_KEYS:
                     if key in current:
                         cls._append_bbox_shapes(current[key], current_label, shapes, key)
@@ -343,12 +360,16 @@ class StructuredOutputRenderer(io.ComfyNode):
                 for key in _POINT_KEYS:
                     if key in current:
                         cls._append_point_shapes(current[key], current_label, shapes)
+                
+                # Iterate generic keys, skipping those we just handled via metadata_keys
                 for key, value in current.items():
                     if key in metadata_keys:
                         continue
                     stack.append((value, current_label))
                 continue
+            
             if isinstance(current, list):
+                # If the list itself represents a single shape (e.g., [x,y,w,h]), add it and stop
                 if cls._is_bbox(current):
                     cls._append_bbox_shapes(current, label, shapes)
                     continue
@@ -361,6 +382,8 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_mask(current):
                     cls._append_mask_shapes(current, label, shapes)
                     continue
+                
+                # Otherwise, it's a list of items to process
                 for item in current:
                     stack.append((item, label))
                 continue
@@ -530,7 +553,6 @@ class StructuredOutputRenderer(io.ComfyNode):
 
     @staticmethod
     def _normalize_coords(
-        cls,
         coords: Any,
         width: int | tuple[int, int],
         height: int | None = None,
@@ -538,10 +560,15 @@ class StructuredOutputRenderer(io.ComfyNode):
         bbox_format: str = "auto",
         format_hint: str | None = None,
     ) -> tuple[float, float, float, float] | None:
+        """
+        Normalize coordinates. 
+        Note: Removed 'cls' argument because this is a @staticmethod.
+        """
         if height is None and isinstance(width, tuple):
             width, height = width
         if height is None:
             return None
+        
         format_hint = bbox_format if bbox_format != "auto" else (format_hint or "auto")
         values: list[float] | None = None
         if isinstance(coords, dict):
@@ -569,7 +596,9 @@ class StructuredOutputRenderer(io.ComfyNode):
 
         mode = coord_mode
         if mode == "auto":
-            mode = "normalized" if all(0 <= value <= 1 for value in values) else "absolute"
+            # Heuristic: if all values are <= 1.0 (and not all zero), assume normalized
+            is_norm = all(0.0 <= value <= 1.0 for value in values)
+            mode = "normalized" if is_norm else "absolute"
 
         if mode == "normalized":
             values = [
@@ -582,15 +611,21 @@ class StructuredOutputRenderer(io.ComfyNode):
         inferred_format = format_hint
         if inferred_format == "auto":
             x1, y1, v2, v3 = values
-            if coord_mode == "normalized":
-                inferred_format = "xyxy" if (v2 > x1 and v3 > y1) else "xywh"
-            else:
-                if v2 > x1 and v3 > y1 and (v2 <= width and v3 <= height):
-                    inferred_format = "xyxy"
-                elif v2 <= width and v3 <= height and (x1 + v2 <= width) and (y1 + v3 <= height):
-                    inferred_format = "xywh"
+            # If coordinates are normalized, we often can't distinguish xyxy from xywh easily 
+            # without checking order, but generally xywh implies v2, v3 are widths.
+            
+            # Simple heuristic for absolute coords:
+            if v2 > x1 and v3 > y1 and (v2 <= width and v3 <= height):
+                # values look like absolute X2, Y2
+                inferred_format = "xyxy"
+            elif v2 <= width and v3 <= height:
+                # v2, v3 fit in image dimensions, could be W/H
+                if x1 + v2 <= width and y1 + v3 <= height:
+                     inferred_format = "xywh"
                 else:
-                    inferred_format = "xyxy"
+                     inferred_format = "xyxy"
+            else:
+                inferred_format = "xyxy"
 
         x1 = y1 = x2 = y2 = 0.0
         if inferred_format == "xyxy":
@@ -604,10 +639,13 @@ class StructuredOutputRenderer(io.ComfyNode):
             left, top, right, bottom = values
             x1, y1 = left, top
             x2, y2 = width - right, height - bottom
+        
+        # Ensure x1 < x2, y1 < y2
         if x2 < x1:
             x1, x2 = x2, x1
         if y2 < y1:
             y1, y2 = y2, y1
+            
         return float(x1), float(y1), float(x2), float(y2)
 
     @staticmethod
@@ -618,10 +656,13 @@ class StructuredOutputRenderer(io.ComfyNode):
             x, y = point
         if x is None or y is None:
             return 0.0, 0.0
-        if coord_mode == "normalized" or (
-            coord_mode == "auto" and 0 <= x <= 1 and 0 <= y <= 1
-        ):
+        
+        if coord_mode == "normalized":
+             return x * width, y * height
+        
+        if coord_mode == "auto" and 0 <= x <= 1 and 0 <= y <= 1:
             return x * width, y * height
+            
         return x, y
 
     @classmethod
