@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageFont
 
-# comy_api_client dependency
+# comfy_api_client dependency
 from comfy_api.latest import io 
 
 logger = logging.getLogger(__name__)
@@ -432,7 +432,8 @@ class ParseAnnotationText(io.ComfyNode):
             category="autocaption",
             description="Extracts structured annotation data (bboxes, polygons, etc) from text.",
             inputs=[
-                io.String.Input("text", multiline=True, tooltip="JSON, Dict, or List input")
+                # Renamed ID to 'text_input' to be safe, display_name remains 'text'
+                io.String.Input("text_input", display_name="text", multiline=True, tooltip="JSON, Dict, or List input")
             ],
             outputs=[
                 io.Custom("DATA").Output("annotations", tooltip="Parsed annotation data")
@@ -441,10 +442,11 @@ class ParseAnnotationText(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, text) -> io.NodeOutput:
-        # Input 'text' is a list of strings due to is_input_list=True
+    def execute(cls, text_input) -> io.NodeOutput:
+        # Argument name matches input ID: text_input
+        # Input is a list of strings due to is_input_list=True
         results = []
-        raw_texts = text if isinstance(text, list) else [text]
+        raw_texts = text_input if isinstance(text_input, list) else [text_input]
         
         for t in raw_texts:
             parsed = DataParserLogic.parse(t)
@@ -461,39 +463,43 @@ class RenderAnnotations(io.ComfyNode):
             category="autocaption",
             description="Draws annotations (bboxes, masks) onto images.",
             inputs=[
-                io.Image.Input("IMAGE"),
+                # Uniqueness fix: Input ID is "image_in", display name "IMAGE"
+                io.Image.Input("image_in", display_name="IMAGE"),
                 io.Custom("DATA").Input("annotations", tooltip="Output from Parse Annotation Text"),
                 io.Combo.Input("bbox_format", options=BBOX_FORMATS, default="auto"),
                 io.Combo.Input("coord_mode", options=COORD_MODES, default="auto"),
             ],
             outputs=[
-                io.Image.Output("IMAGE"),
+                # Uniqueness fix: Output ID is "image_out", display name "IMAGE"
+                io.Image.Output("image_out", display_name="IMAGE"),
                 io.Custom("DATA").Output("processed_data", tooltip="Data with coordinates resolved to pixels")
             ],
             is_input_list=True # Handle batches manually
         )
 
     @classmethod
-    def execute(cls, IMAGE, annotations, bbox_format, coord_mode) -> io.NodeOutput:
-        # Unpack widget lists
+    def execute(cls, image_in, annotations, bbox_format, coord_mode) -> io.NodeOutput:
+        # Arguments match Input IDs: image_in, annotations, bbox_format, coord_mode
+        
+        # Unpack widget lists (standard V3 list behavior)
         fmt = bbox_format[0]
         mode = coord_mode[0]
         
         # Flatten image batch to list of tensors
-        # IMAGE might be [List of Tensors] or [Tensor(B,H,W,C)]
+        # image_in might be [List of Tensors] or [Tensor(B,H,W,C)]
         all_tensors = []
-        if isinstance(IMAGE, list):
-            for item in IMAGE:
+        if isinstance(image_in, list):
+            for item in image_in:
                 # if item is [B,H,W,C], split it
                 if item.ndim == 4:
                     all_tensors.extend([item[i] for i in range(item.shape[0])])
                 else:
                     all_tensors.append(item)
-        elif isinstance(IMAGE, torch.Tensor):
-            if IMAGE.ndim == 4:
-                all_tensors = [IMAGE[i] for i in range(IMAGE.shape[0])]
+        elif isinstance(image_in, torch.Tensor):
+            if image_in.ndim == 4:
+                all_tensors = [image_in[i] for i in range(image_in.shape[0])]
             else:
-                all_tensors = [IMAGE]
+                all_tensors = [image_in]
         
         # 'annotations' is a List of Lists of Dicts
         data_batch = annotations if isinstance(annotations, list) else [annotations]
