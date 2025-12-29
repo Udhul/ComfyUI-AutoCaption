@@ -231,7 +231,7 @@ class StructuredOutputRenderer(io.ComfyNode):
     def _render_overlays(cls, image_tensor, parsed: Any, bbox_format: str, coord_mode: str):
         shapes = []
         label_map = cls._build_label_map(parsed)
-        cls._collect_shapes(parsed, shapes, None, label_map)
+        cls._collect_shapes(parsed, shapes, label_map, None)
         if not shapes:
             return image_tensor
         base_image = cls._tensor_to_pil(image_tensor).convert("RGBA")
@@ -310,49 +310,53 @@ class StructuredOutputRenderer(io.ComfyNode):
         cls,
         data: Any,
         shapes: list[Shape],
-        inherited_label: Any,
         label_map: dict[int, str],
+        inherited_label: Any,
     ):
         if data is None:
             return
         if isinstance(data, dict):
             label = cls._extract_label(data, inherited_label, label_map)
+            annotations = data.get("annotations")
+            if isinstance(annotations, list):
+                for item in annotations:
+                    cls._collect_shapes(item, shapes, label_map, label)
             for key in _BBOX_KEYS:
                 if key in data:
-                    cls._add_bboxes(data[key], label, shapes, label_map)
+                    cls._append_bbox_shapes(data[key], label, shapes, label_map)
             for key in _POLYGON_KEYS:
                 if key in data:
-                    cls._add_polygons(data[key], label, shapes, label_map)
+                    cls._append_polygon_shapes(data[key], label, shapes, label_map)
             for key in _MASK_KEYS:
                 if key in data:
-                    cls._add_masks(data[key], label, shapes, label_map)
+                    cls._append_mask_shapes(data[key], label, shapes, label_map)
             for key in _POINT_KEYS:
                 if key in data:
-                    cls._add_points(data[key], label, shapes, label_map)
+                    cls._append_point_shapes(data[key], label, shapes, label_map)
             for key, value in data.items():
-                if key in _LABEL_KEYS | _BBOX_KEYS | _POLYGON_KEYS | _MASK_KEYS | _POINT_KEYS:
+                if key in _LABEL_KEYS | _BBOX_KEYS | _POLYGON_KEYS | _MASK_KEYS | _POINT_KEYS | {"annotations", "categories", "label_map"}:
                     continue
-                cls._collect_shapes(value, shapes, label, label_map)
+                cls._collect_shapes(value, shapes, label_map, label)
             return
         if isinstance(data, list):
             if cls._is_bbox(data):
-                cls._add_bboxes(data, inherited_label, shapes, label_map)
+                cls._append_bbox_shapes(data, inherited_label, shapes, label_map)
                 return
             if cls._is_polygon(data):
-                cls._add_polygons(data, inherited_label, shapes, label_map)
+                cls._append_polygon_shapes(data, inherited_label, shapes, label_map)
                 return
             if cls._is_point(data):
-                cls._add_points(data, inherited_label, shapes, label_map)
+                cls._append_point_shapes(data, inherited_label, shapes, label_map)
                 return
             if cls._is_mask(data):
-                cls._add_masks(data, inherited_label, shapes, label_map)
+                cls._append_mask_shapes(data, inherited_label, shapes, label_map)
                 return
             for item in data:
-                cls._collect_shapes(item, shapes, inherited_label, label_map)
+                cls._collect_shapes(item, shapes, label_map, inherited_label)
             return
 
     @classmethod
-    def _add_bboxes(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
+    def _append_bbox_shapes(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_bbox(data):
             shapes.append(Shape("bbox", data, cls._label_for_index(label, 0)))
             return
@@ -361,12 +365,12 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_bbox(item):
                     shapes.append(Shape("bbox", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label, label_map)
+                    cls._collect_shapes(item, shapes, label_map, label)
         if isinstance(data, dict):
             shapes.append(Shape("bbox", data, cls._label_for_index(label, 0)))
 
     @classmethod
-    def _add_polygons(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
+    def _append_polygon_shapes(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_polygon(data):
             shapes.append(Shape("polygon", data, cls._label_for_index(label, 0)))
             return
@@ -375,12 +379,12 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_polygon(item):
                     shapes.append(Shape("polygon", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label, label_map)
+                    cls._collect_shapes(item, shapes, label_map, label)
         if isinstance(data, dict):
             shapes.append(Shape("polygon", data, cls._label_for_index(label, 0)))
 
     @classmethod
-    def _add_masks(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
+    def _append_mask_shapes(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_mask(data):
             shapes.append(Shape("mask", data, cls._label_for_index(label, 0)))
             return
@@ -389,12 +393,12 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_mask(item):
                     shapes.append(Shape("mask", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label, label_map)
+                    cls._collect_shapes(item, shapes, label_map, label)
         if isinstance(data, dict):
             shapes.append(Shape("mask", data, cls._label_for_index(label, 0)))
 
     @classmethod
-    def _add_points(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
+    def _append_point_shapes(cls, data: Any, label: Any, shapes: list[Shape], label_map: dict[int, str]):
         if cls._is_point(data):
             shapes.append(Shape("point", data, cls._label_for_index(label, 0)))
             return
@@ -403,7 +407,7 @@ class StructuredOutputRenderer(io.ComfyNode):
                 if cls._is_point(item):
                     shapes.append(Shape("point", item, cls._label_for_index(label, idx)))
                 else:
-                    cls._collect_shapes(item, shapes, label, label_map)
+                    cls._collect_shapes(item, shapes, label_map, label)
         if isinstance(data, dict):
             shapes.append(Shape("point", data, cls._label_for_index(label, 0)))
 
