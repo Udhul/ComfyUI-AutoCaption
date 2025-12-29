@@ -79,6 +79,10 @@ From `comfy_api/latest/_io.py`:
 - `not_idempotent`: Disables cache reuse for non-deterministic nodes.
 - `enable_expand`: Allows `NodeOutput(expand=...)` for graph expansion.
 
+**Important:** Input and output IDs must be unique within the same node. If an input is named
+`IMAGE`, an output cannot also be `IMAGE`. Use distinct internal IDs and set the desired
+UI labels with `display_name` on inputs/outputs.
+
 ### Migration mapping (V1 → V3)
 | V1 | V3 |
 | --- | --- |
