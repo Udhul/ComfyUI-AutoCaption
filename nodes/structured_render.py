@@ -23,7 +23,7 @@ class Shape:
     label: str | None = None
 
 
-_BBOX_KEYS = {"bbox", "bboxes", "box", "boxes", "rect", "rects"}
+_BBOX_KEYS = {"bbox", "bboxes", "bbox_2d", "bbox2d", "box", "boxes", "rect", "rects"}
 _POLYGON_KEYS = {
     "polygon",
     "polygons",
@@ -417,6 +417,11 @@ class StructuredOutputRenderer(io.ComfyNode):
 
     @classmethod
     def _build_label_map(cls, data: Any) -> dict[int, str]:
+        if isinstance(data, list):
+            label_map: dict[int, str] = {}
+            for item in data:
+                label_map.update(cls._build_label_map(item))
+            return label_map
         if not isinstance(data, dict):
             return {}
         categories = data.get("categories") or data.get("category")
@@ -517,11 +522,15 @@ class StructuredOutputRenderer(io.ComfyNode):
     def _normalize_coords(
         cls,
         coords: Any,
-        width: int,
-        height: int,
-        coord_mode: str,
-        bbox_format: str,
+        width: int | tuple[int, int],
+        height: int | None = None,
+        coord_mode: str = "auto",
+        bbox_format: str = "auto",
     ) -> tuple[float, float, float, float] | None:
+        if height is None and isinstance(width, tuple):
+            width, height = width
+        if height is None:
+            return None
         format_hint = bbox_format
         values: list[float] | None = None
         if isinstance(coords, dict):
@@ -555,7 +564,10 @@ class StructuredOutputRenderer(io.ComfyNode):
 
         inferred_format = format_hint
         if inferred_format == "auto":
-            if values[2] > values[0] and values[3] > values[1]:
+            x1, y1, v2, v3 = values
+            if v2 <= width and v3 <= height and (x1 + v2 <= width) and (y1 + v3 <= height):
+                inferred_format = "xywh"
+            elif v2 > x1 and v3 > y1:
                 inferred_format = "xyxy"
             else:
                 inferred_format = "xywh"
