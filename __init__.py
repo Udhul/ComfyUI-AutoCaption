@@ -4,7 +4,7 @@ from .nodes.text_utils import TextAdder, TextJoiner, TextReplacer, ShowText
 from .nodes.inference import Inference
 from .nodes.legacy_lms import LMStudioCaptioner
 from .nodes.utils import PrintText, ListItemSelector
-from .nodes.structured_render import StructuredOutputRenderer
+from .nodes.structured_render import ParseAnnotationText, RenderAnnotations
 
 WEB_DIRECTORY = "./js"
 
@@ -20,7 +20,8 @@ class AutoCaptionExtension(ComfyExtension):
             LMStudioCaptioner,
             PrintText,
             ListItemSelector,
-            StructuredOutputRenderer,
+            ParseAnnotationText,
+            RenderAnnotations
         ]
 
 
