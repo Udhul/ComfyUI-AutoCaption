@@ -1,0 +1,426 @@
+import ast
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import torch
+
+from comfy_api.latest import io
+
+logger = logging.getLogger(__name__)
+
+any_type = io.Custom("*")
+
+
+@dataclass
+class Shape:
+    kind: str
+    coords: Any
+    label: str | None = None
+
+
+_BBOX_KEYS = {"bbox", "bboxes", "box", "boxes", "rect", "rects"}
+_POLYGON_KEYS = {
+    "polygon",
+    "polygons",
+    "segmentation",
+    "segmentations",
+    "seg",
+    "segs",
+}
+_MASK_KEYS = {"mask", "masks"}
+_POINT_KEYS = {"point", "points", "keypoint", "keypoints"}
+_LABEL_KEYS = {"label", "labels", "class", "classes", "name", "names", "text"}
+
+
+class StructuredOutputRenderer(io.ComfyNode):
+    """Render structured LM outputs onto images for quick visualization."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="AutoCaptionStructuredOutputRenderer",
+            display_name="Render Structured Output",
+            category="autocaption",
+            description=(
+                "Parse structured text outputs (lists, dicts, nested lists) and render bboxes, "
+                "polygons, masks, and labels on top of images."
+            ),
+            inputs=[
+                io.Image.Input(
+                    "IMAGE",
+                    tooltip="Input image batch to annotate.",
+                ),
+                io.String.Input(
+                    "text",
+                    multiline=True,
+                    tooltip="Structured data text or list of texts to interpret.",
+                ),
+            ],
+            outputs=[
+                io.Image.Output("IMAGE", is_output_list=True),
+                any_type.Output("DATA", is_output_list=True),
+            ],
+            is_input_list=True,
+        )
+
+    @classmethod
+    def execute(cls, IMAGE, text) -> io.NodeOutput:
+        images = cls._normalize_images(IMAGE)
+        texts = cls._normalize_texts(text)
+        if not images:
+            parsed = [cls._parse_structured(item) for item in texts]
+            return io.NodeOutput([], parsed)
+
+        total = max(len(images), len(texts) or 0)
+        if total == 0:
+            return io.NodeOutput([], [])
+
+        output_images = []
+        output_data = []
+        for idx in range(total):
+            image_tensor = images[min(idx, len(images) - 1)]
+            text_item = texts[min(idx, len(texts) - 1)] if texts else ""
+            parsed = cls._parse_structured(text_item)
+            rendered = cls._render_overlays(image_tensor, parsed)
+            output_images.append(rendered)
+            output_data.append(parsed)
+        return io.NodeOutput(output_images, output_data)
+
+    @staticmethod
+    def _normalize_images(image) -> list:
+        if image is None:
+            return []
+        if isinstance(image, list):
+            images = []
+            for item in image:
+                images.extend(StructuredOutputRenderer._normalize_images(item))
+            return images
+        if hasattr(image, "shape") and len(image.shape) == 4:
+            return [image[i] for i in range(image.shape[0])]
+        return [image]
+
+    @staticmethod
+    def _normalize_texts(texts) -> list:
+        if texts is None:
+            return []
+        if isinstance(texts, list):
+            if len(texts) == 1 and isinstance(texts[0], list):
+                return texts[0]
+            return texts
+        return [texts]
+
+    @staticmethod
+    def _parse_structured(text: Any) -> Any:
+        if text is None:
+            return None
+        if isinstance(text, (dict, list)):
+            return text
+        raw = str(text).strip()
+        if not raw:
+            return None
+        for parser in (json.loads, ast.literal_eval):
+            try:
+                return parser(raw)
+            except Exception:
+                continue
+        snippet = StructuredOutputRenderer._extract_balanced(raw)
+        if snippet:
+            for parser in (json.loads, ast.literal_eval):
+                try:
+                    return parser(snippet)
+                except Exception:
+                    continue
+        logger.warning("Structured render: Could not parse text payload.")
+        return raw
+
+    @staticmethod
+    def _extract_balanced(text: str) -> str | None:
+        start = None
+        stack = []
+        in_string = False
+        escape = False
+        for idx, char in enumerate(text):
+            if escape:
+                escape = False
+                continue
+            if char == "\\":
+                escape = True
+                continue
+            if char in {"\"", "'"}:
+                in_string = not in_string
+            if in_string:
+                continue
+            if char in "[{":
+                if start is None:
+                    start = idx
+                stack.append(char)
+            elif char in "]}":
+                if not stack:
+                    continue
+                opening = stack.pop()
+                if (opening == "[" and char != "]") or (opening == "{" and char != "}"):
+                    return None
+                if not stack and start is not None:
+                    return text[start : idx + 1]
+        return None
+
+    @classmethod
+    def _render_overlays(cls, image_tensor, parsed: Any):
+        shapes = []
+        cls._collect_shapes(parsed, shapes, None)
+        if not shapes:
+            return image_tensor
+        base_image = cls._tensor_to_pil(image_tensor).convert("RGBA")
+        overlay = Image.new("RGBA", base_image.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        font = ImageFont.load_default()
+
+        colors = [
+            (255, 99, 71, 180),
+            (30, 144, 255, 180),
+            (50, 205, 50, 180),
+            (255, 215, 0, 180),
+            (186, 85, 211, 180),
+        ]
+        width, height = base_image.size
+
+        for idx, shape in enumerate(shapes):
+            color = colors[idx % len(colors)]
+            outline = color[:3] + (255,)
+            label = shape.label
+            if shape.kind == "bbox":
+                coords = cls._normalize_coords(shape.coords, width, height)
+                draw.rectangle(coords, outline=outline, width=2)
+                if label:
+                    cls._draw_label(draw, coords[0], coords[1], label, font, outline)
+            elif shape.kind == "polygon":
+                points = cls._normalize_points(shape.coords, width, height)
+                if len(points) >= 3:
+                    draw.polygon(points, outline=outline, fill=color)
+                    if label:
+                        cls._draw_label(draw, points[0][0], points[0][1], label, font, outline)
+            elif shape.kind == "point":
+                x, y = cls._normalize_point(shape.coords, width, height)
+                radius = 4
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color, outline=outline)
+                if label:
+                    cls._draw_label(draw, x, y, label, font, outline)
+            elif shape.kind == "mask":
+                mask = cls._normalize_mask(shape.coords, width, height)
+                if mask is not None:
+                    mask_img = Image.fromarray((mask * 255).astype(np.uint8), mode="L")
+                    mask_overlay = Image.new("RGBA", base_image.size, color)
+                    overlay.paste(mask_overlay, (0, 0), mask_img)
+                    if label:
+                        cls._draw_label(draw, 4, 4 + (idx * 12), label, font, outline)
+
+        composed = Image.alpha_composite(base_image, overlay).convert("RGB")
+        return cls._pil_to_tensor(composed)
+
+    @staticmethod
+    def _draw_label(draw: ImageDraw.ImageDraw, x: float, y: float, label: str, font, color):
+        text = str(label)
+        text_width, text_height = draw.textsize(text, font=font)
+        padding = 2
+        draw.rectangle(
+            (x, y - text_height - padding * 2, x + text_width + padding * 2, y),
+            fill=(0, 0, 0, 160),
+        )
+        draw.text((x + padding, y - text_height - padding), text, fill=color, font=font)
+
+    @classmethod
+    def _collect_shapes(cls, data: Any, shapes: list[Shape], inherited_label: Any):
+        if data is None:
+            return
+        if isinstance(data, dict):
+            label_value = None
+            for key in _LABEL_KEYS:
+                if key in data:
+                    label_value = data[key]
+                    break
+            label = label_value if label_value is not None else inherited_label
+            for key in _BBOX_KEYS:
+                if key in data:
+                    cls._add_bboxes(data[key], label, shapes)
+            for key in _POLYGON_KEYS:
+                if key in data:
+                    cls._add_polygons(data[key], label, shapes)
+            for key in _MASK_KEYS:
+                if key in data:
+                    cls._add_masks(data[key], label, shapes)
+            for key in _POINT_KEYS:
+                if key in data:
+                    cls._add_points(data[key], label, shapes)
+            for key, value in data.items():
+                if key in _LABEL_KEYS | _BBOX_KEYS | _POLYGON_KEYS | _MASK_KEYS | _POINT_KEYS:
+                    continue
+                cls._collect_shapes(value, shapes, label)
+            return
+        if isinstance(data, list):
+            if cls._is_bbox(data):
+                cls._add_bboxes(data, inherited_label, shapes)
+                return
+            if cls._is_polygon(data):
+                cls._add_polygons(data, inherited_label, shapes)
+                return
+            if cls._is_point(data):
+                cls._add_points(data, inherited_label, shapes)
+                return
+            if cls._is_mask(data):
+                cls._add_masks(data, inherited_label, shapes)
+                return
+            for item in data:
+                cls._collect_shapes(item, shapes, inherited_label)
+            return
+
+    @classmethod
+    def _add_bboxes(cls, data: Any, label: Any, shapes: list[Shape]):
+        if cls._is_bbox(data):
+            shapes.append(Shape("bbox", data, cls._label_for_index(label, 0)))
+            return
+        if isinstance(data, list):
+            for idx, item in enumerate(data):
+                if cls._is_bbox(item):
+                    shapes.append(Shape("bbox", item, cls._label_for_index(label, idx)))
+                else:
+                    cls._collect_shapes(item, shapes, label)
+
+    @classmethod
+    def _add_polygons(cls, data: Any, label: Any, shapes: list[Shape]):
+        if cls._is_polygon(data):
+            shapes.append(Shape("polygon", data, cls._label_for_index(label, 0)))
+            return
+        if isinstance(data, list):
+            for idx, item in enumerate(data):
+                if cls._is_polygon(item):
+                    shapes.append(Shape("polygon", item, cls._label_for_index(label, idx)))
+                else:
+                    cls._collect_shapes(item, shapes, label)
+
+    @classmethod
+    def _add_masks(cls, data: Any, label: Any, shapes: list[Shape]):
+        if cls._is_mask(data):
+            shapes.append(Shape("mask", data, cls._label_for_index(label, 0)))
+            return
+        if isinstance(data, list):
+            for idx, item in enumerate(data):
+                if cls._is_mask(item):
+                    shapes.append(Shape("mask", item, cls._label_for_index(label, idx)))
+                else:
+                    cls._collect_shapes(item, shapes, label)
+
+    @classmethod
+    def _add_points(cls, data: Any, label: Any, shapes: list[Shape]):
+        if cls._is_point(data):
+            shapes.append(Shape("point", data, cls._label_for_index(label, 0)))
+            return
+        if isinstance(data, list):
+            for idx, item in enumerate(data):
+                if cls._is_point(item):
+                    shapes.append(Shape("point", item, cls._label_for_index(label, idx)))
+                else:
+                    cls._collect_shapes(item, shapes, label)
+
+    @staticmethod
+    def _label_for_index(label: Any, index: int) -> str | None:
+        if isinstance(label, list) and label:
+            return str(label[min(index, len(label) - 1)])
+        if label is None:
+            return None
+        return str(label)
+
+    @staticmethod
+    def _is_number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    @classmethod
+    def _is_bbox(cls, data: Any) -> bool:
+        return (
+            isinstance(data, list)
+            and len(data) == 4
+            and all(cls._is_number(value) for value in data)
+        )
+
+    @classmethod
+    def _is_point(cls, data: Any) -> bool:
+        return (
+            isinstance(data, list)
+            and len(data) == 2
+            and all(cls._is_number(value) for value in data)
+        )
+
+    @classmethod
+    def _is_polygon(cls, data: Any) -> bool:
+        if not isinstance(data, list):
+            return False
+        if len(data) >= 3 and all(cls._is_point(point) for point in data):
+            return True
+        if len(data) >= 6 and len(data) % 2 == 0 and all(cls._is_number(value) for value in data):
+            return True
+        return False
+
+    @classmethod
+    def _is_mask(cls, data: Any) -> bool:
+        if not isinstance(data, list) or not data:
+            return False
+        if not all(isinstance(row, list) for row in data):
+            return False
+        width = len(data[0])
+        return width > 0 and all(len(row) == width for row in data)
+
+    @staticmethod
+    def _tensor_to_pil(image_tensor) -> Image.Image:
+        array = image_tensor.cpu().numpy()
+        if array.dtype != np.uint8:
+            array = np.clip(array * 255.0, 0, 255).astype(np.uint8)
+        return Image.fromarray(array)
+
+    @staticmethod
+    def _pil_to_tensor(image: Image.Image):
+        array = np.asarray(image).astype(np.float32) / 255.0
+        return torch.from_numpy(array)
+
+    @staticmethod
+    def _normalize_coords(coords: Iterable[float], width: int, height: int):
+        values = list(coords)
+        if values and all(0 <= value <= 1 for value in values):
+            values = [
+                values[0] * width,
+                values[1] * height,
+                values[2] * width,
+                values[3] * height,
+            ]
+        return tuple(values)
+
+    @staticmethod
+    def _normalize_point(point: Iterable[float], width: int, height: int):
+        x, y = point
+        if 0 <= x <= 1 and 0 <= y <= 1:
+            return x * width, y * height
+        return x, y
+
+    @classmethod
+    def _normalize_points(cls, points: Any, width: int, height: int):
+        if not isinstance(points, list):
+            return []
+        if points and all(cls._is_number(value) for value in points):
+            point_pairs = list(zip(points[0::2], points[1::2]))
+        else:
+            point_pairs = points
+        return [cls._normalize_point(point, width, height) for point in point_pairs]
+
+    @classmethod
+    def _normalize_mask(cls, data: Any, width: int, height: int) -> np.ndarray | None:
+        if not cls._is_mask(data):
+            return None
+        mask = np.array(data, dtype=np.float32)
+        mask = np.clip(mask, 0, 1)
+        if mask.shape[0] != height or mask.shape[1] != width:
+            mask_img = Image.fromarray((mask * 255).astype(np.uint8), mode="L")
+            mask_img = mask_img.resize((width, height), resample=Image.NEAREST)
+            mask = np.asarray(mask_img).astype(np.float32) / 255.0
+        return mask
