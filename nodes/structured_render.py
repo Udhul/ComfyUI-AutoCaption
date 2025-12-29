@@ -251,6 +251,7 @@ class StructuredOutputRenderer(io.ComfyNode):
         for idx, shape in enumerate(shapes):
             color = colors[idx % len(colors)]
             outline = color[:3] + (255,)
+            fill = color[:3] + (80,)
             label = shape.label
             if shape.kind == "bbox":
                 coords = cls._normalize_coords(
@@ -265,7 +266,7 @@ class StructuredOutputRenderer(io.ComfyNode):
                 coords = cls._clamp_box(coords, width, height)
                 if coords is None:
                     continue
-                draw.rectangle(coords, outline=outline, width=2)
+                draw.rectangle(coords, outline=outline, fill=fill, width=2)
                 if label:
                     cls._draw_label(draw, coords[0], coords[1], label, font, outline)
             elif shape.kind == "polygon":
