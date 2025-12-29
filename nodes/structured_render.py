@@ -546,8 +546,14 @@ class StructuredOutputRenderer(io.ComfyNode):
                 values = [coords["left"], coords["top"], coords["right"], coords["bottom"]]
         elif isinstance(coords, Iterable):
             values = list(coords)
+        if values is None and isinstance(coords, str):
+            return None
 
         if values is None or len(values) != 4:
+            return None
+        try:
+            values = [float(value) for value in values]
+        except (TypeError, ValueError):
             return None
 
         mode = coord_mode
@@ -584,7 +590,10 @@ class StructuredOutputRenderer(io.ComfyNode):
             left, top, right, bottom = values
             x1, y1 = left, top
             x2, y2 = width - right, height - bottom
-
+        if x2 < x1:
+            x1, x2 = x2, x1
+        if y2 < y1:
+            y1, y2 = y2, y1
         return float(x1), float(y1), float(x2), float(y2)
 
     @staticmethod
