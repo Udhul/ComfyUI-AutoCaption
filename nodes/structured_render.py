@@ -21,6 +21,7 @@ class Shape:
     kind: str
     coords: Any
     label: str | None = None
+    bbox_format_hint: str | None = None
 
 
 _BBOX_KEYS = {"bbox", "bboxes", "bbox_2d", "bbox2d", "box", "boxes", "rect", "rects"}
@@ -260,6 +261,7 @@ class StructuredOutputRenderer(io.ComfyNode):
                     height,
                     coord_mode=coord_mode,
                     bbox_format=bbox_format,
+                    format_hint=shape.bbox_format_hint,
                 )
                 if coords is None:
                     continue
@@ -331,7 +333,7 @@ class StructuredOutputRenderer(io.ComfyNode):
                         stack.append((item, current_label))
                 for key in _BBOX_KEYS:
                     if key in current:
-                        cls._append_bbox_shapes(current[key], current_label, shapes)
+                        cls._append_bbox_shapes(current[key], current_label, shapes, key)
                 for key in _POLYGON_KEYS:
                     if key in current:
                         cls._append_polygon_shapes(current[key], current_label, shapes)
@@ -364,16 +366,16 @@ class StructuredOutputRenderer(io.ComfyNode):
                 continue
 
     @classmethod
-    def _append_bbox_shapes(cls, data: Any, label: Any, shapes: list[Shape]):
+    def _append_bbox_shapes(cls, data: Any, label: Any, shapes: list[Shape], key_hint: str | None = None):
         if cls._is_bbox(data):
-            shapes.append(Shape("bbox", data, cls._label_for_index(label, 0)))
+            shapes.append(Shape("bbox", data, cls._label_for_index(label, 0), key_hint))
             return
         if isinstance(data, list):
             for idx, item in enumerate(data):
                 if cls._is_bbox(item):
-                    shapes.append(Shape("bbox", item, cls._label_for_index(label, idx)))
+                    shapes.append(Shape("bbox", item, cls._label_for_index(label, idx), key_hint))
         if isinstance(data, dict):
-            shapes.append(Shape("bbox", data, cls._label_for_index(label, 0)))
+            shapes.append(Shape("bbox", data, cls._label_for_index(label, 0), key_hint))
 
     @classmethod
     def _append_polygon_shapes(cls, data: Any, label: Any, shapes: list[Shape]):
@@ -534,12 +536,13 @@ class StructuredOutputRenderer(io.ComfyNode):
         height: int | None = None,
         coord_mode: str = "auto",
         bbox_format: str = "auto",
+        format_hint: str | None = None,
     ) -> tuple[float, float, float, float] | None:
         if height is None and isinstance(width, tuple):
             width, height = width
         if height is None:
             return None
-        format_hint = bbox_format
+        format_hint = bbox_format if bbox_format != "auto" else (format_hint or "auto")
         values: list[float] | None = None
         if isinstance(coords, dict):
             keys = {key.lower() for key in coords.keys()}
@@ -579,12 +582,15 @@ class StructuredOutputRenderer(io.ComfyNode):
         inferred_format = format_hint
         if inferred_format == "auto":
             x1, y1, v2, v3 = values
-            if v2 <= width and v3 <= height and (x1 + v2 <= width) and (y1 + v3 <= height):
-                inferred_format = "xywh"
-            elif v2 > x1 and v3 > y1:
-                inferred_format = "xyxy"
+            if coord_mode == "normalized":
+                inferred_format = "xyxy" if (v2 > x1 and v3 > y1) else "xywh"
             else:
-                inferred_format = "xywh"
+                if v2 > x1 and v3 > y1 and (v2 <= width and v3 <= height):
+                    inferred_format = "xyxy"
+                elif v2 <= width and v3 <= height and (x1 + v2 <= width) and (y1 + v3 <= height):
+                    inferred_format = "xywh"
+                else:
+                    inferred_format = "xyxy"
 
         x1 = y1 = x2 = y2 = 0.0
         if inferred_format == "xyxy":
@@ -646,12 +652,14 @@ class StructuredOutputRenderer(io.ComfyNode):
             x1, y1, x2, y2 = coords
         except (TypeError, ValueError):
             return None
-        x1 = max(0, min(int(round(x1)), width - 1))
-        y1 = max(0, min(int(round(y1)), height - 1))
-        x2 = max(0, min(int(round(x2)), width - 1))
-        y2 = max(0, min(int(round(y2)), height - 1))
-        if x2 <= x1:
-            x2 = min(width - 1, x1 + 1)
-        if y2 <= y1:
-            y2 = min(height - 1, y1 + 1)
+        if width < 2 or height < 2:
+            return None
+        x1 = int(round(x1))
+        y1 = int(round(y1))
+        x2 = int(round(x2))
+        y2 = int(round(y2))
+        x1 = max(0, min(x1, width - 2))
+        y1 = max(0, min(y1, height - 2))
+        x2 = max(x1 + 1, min(x2, width - 1))
+        y2 = max(y1 + 1, min(y2, height - 1))
         return x1, y1, x2, y2
