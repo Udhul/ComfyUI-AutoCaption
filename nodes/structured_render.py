@@ -29,11 +29,11 @@ class StandardizedItem:
     """
     Strict schema for data passed between Parse and Render nodes.
     """
-    type: str          # 'bbox', 'polygon', 'point', 'mask'
-    points: List[float] # Standardized coordinates or mask data (always floats)
-    mode: str          # 'normalized' or 'absolute'
+    type: str           # 'bbox', 'polygon', 'point', 'mask'
+    points: List[float] # Standardized coordinates or mask data
+    mode: str           # 'normalized' or 'absolute'
     label: Optional[str] = None
-    format: Optional[str] = None # 'xyxy' (default) or 'edge_padding'
+    format: Optional[str] = None # 'xyxy', 'edge_padding', or None
 
 # --- Logic: Parsing (Node 1) ---
 
@@ -50,7 +50,6 @@ class DataParserLogic:
         label_map = DataParserLogic._extract_label_map(structure)
         DataParserLogic._find_renderables(structure, raw_items, label_map)
         
-        # Standardize immediately based on widget selections
         standardized = []
         for item in raw_items:
             std = DataParserLogic._standardize_item(item, bbox_fmt_hint, coord_mode_hint)
@@ -66,59 +65,72 @@ class DataParserLogic:
         label = item.get('label')
         src_fmt = item.get('source_format')
 
-        # 1. Ensure numeric values (Cast strings to floats immediately)
+        # 1. Cast values to float list
+        vals = []
         if itype == 'mask':
-            # Masks are 2D arrays, handle differently or pass raw
-            vals = vals_raw 
+            # Masks are 2D arrays, kept as is (or flattened? Renderer expects 2D/flat)
+            # For simplicity in standardization, let's keep them raw if it's a mask
+            vals = vals_raw
         else:
-            # Flatten and cast for bbox/poly/point
             try:
-                if not vals_raw: return None
-                # Handle nested lists for polygons if necessary, but here we expect lists
-                flat_gen = DataParserLogic._flatten(vals_raw)
-                vals = [float(x) for x in flat_gen if isinstance(x, (int, float, str))]
+                # Flatten nested lists (like polygons [[x,y],[x,y]]) to flat [x,y,x,y]
+                flat_list = list(DataParserLogic._flatten(vals_raw))
+                vals = [float(x) for x in flat_list]
             except (ValueError, TypeError):
                 return None
 
-        # 2. Determine Mode (Normalized vs Absolute)
+        if not vals and itype != 'mask':
+            return None
+
+        # 2. Determine Mode
         mode = mode_hint
-        if mode == 'auto':
-            if itype in ('bbox', 'point', 'polygon') and vals:
-                # Heuristic: if all numbers are <= 1.0 (and not all 0), assume normalized
-                # We check vals, which are now floats.
-                if all(0.0 <= x <= 1.0 for x in vals) and any(x > 0.0 for x in vals):
-                    mode = 'normalized'
-                else:
-                    mode = 'absolute'
-        
-        # 3. Standardize Coordinates
+        if mode == 'auto' and itype != 'mask':
+            # Heuristic: if all values are <= 1.0 (and not all 0.0), assume normalized
+            # Exception: negative values usually imply edge padding or absolute coords off-screen
+            if vals and all(0.0 <= x <= 1.0 for x in vals) and any(x > 0.0 for x in vals):
+                mode = 'normalized'
+            else:
+                mode = 'absolute'
+
+        # 3. Standardize Geometry
         if itype == 'bbox':
-            if len(vals) != 4: return None
+            if len(vals) != 4: 
+                return None
             
-            # Determine format
             fmt = src_fmt or fmt_hint
             if fmt == 'auto':
-                # Guess based on values
-                if vals[2] > vals[0] and vals[3] > vals[1]: fmt = 'xyxy'
-                else: fmt = 'xywh'
-            
-            x1, y1, x2, y2 = 0.0, 0.0, 0.0, 0.0
-            
-            # If edge_padding, we cannot convert to xyxy without image size.
-            # Pass as-is but flag it.
-            if fmt == 'edge_padding':
-                 return StandardizedItem('bbox', vals, mode, label, format='edge_padding')
+                # xyxy vs xywh heuristic
+                # If width/height are the inputs, x2/y2 usually > x1/y1
+                # But if x1=10, w=5 -> x2=15.
+                # If x1=10, x2=15 -> same numbers.
+                # Stronger heuristic:
+                # If 3rd val < 1st val, it MUST be width (x2 cannot be < x1).
+                # If 4th val < 2nd val, it MUST be height.
+                if vals[2] < vals[0] or vals[3] < vals[1]:
+                    fmt = 'xywh'
+                else:
+                    # Default to xyxy if ambiguous, or xywh? 
+                    # Most models output [x1, y1, x2, y2].
+                    fmt = 'xyxy'
 
-            if fmt == 'xywh': 
-                x1, y1, x2, y2 = vals[0], vals[1], vals[0]+vals[2], vals[1]+vals[3]
-            elif fmt == 'xyxy' or fmt == 'ltrb': 
-                x1, y1, x2, y2 = vals[0], vals[1], vals[2], vals[3]
-            
+            # Pass edge_padding through to renderer (needs image size)
+            if fmt == 'edge_padding':
+                return StandardizedItem('bbox', vals, mode, label, format='edge_padding')
+
+            x1, y1, x2, y2 = vals
+            if fmt == 'xywh':
+                x2 = x1 + vals[2]
+                y2 = y1 + vals[3]
+            elif fmt == 'ltrb':
+                pass # Already x1, y1, x2, y2
+            elif fmt == 'xyxy':
+                pass
+
             return StandardizedItem('bbox', [x1, y1, x2, y2], mode, label, format='xyxy')
 
         elif itype == 'polygon':
             return StandardizedItem('polygon', vals, mode, label)
-            
+
         elif itype == 'point':
             if len(vals) < 2: return None
             return StandardizedItem('point', vals[:2], mode, label)
@@ -127,27 +139,32 @@ class DataParserLogic:
             return StandardizedItem('mask', vals, 'absolute', label)
 
         return None
-    
+
     @staticmethod
     def _flatten(lst):
-        for item in lst:
-            if isinstance(item, list):
+        if isinstance(lst, (list, tuple)):
+            for item in lst:
                 yield from DataParserLogic._flatten(item)
-            else:
-                yield item
+        else:
+            yield lst
 
-    # ... (Parsing Helpers) ...
     @staticmethod
     def _text_to_structure(text: Any) -> Any:
         if isinstance(text, (dict, list)): return text
         if not isinstance(text, str): return None
         raw = text.strip()
+        
+        # Strip code fences
         match = re.search(r"```(?:json|python|yaml)?\s*(.*?)```", raw, re.DOTALL | re.IGNORECASE)
         if match: raw = match.group(1).strip()
+        
+        # Try JSON Lines
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
         if len(lines) > 1:
             try: return [json.loads(line) for line in lines]
-            except: pass 
+            except: pass
+            
+        # Try finding JSON bracket subset
         start, end = ('{', '}') if '{' in raw else ('[', ']') if '[' in raw else (None, None)
         if start:
             s_idx = raw.find(start)
@@ -158,6 +175,7 @@ class DataParserLogic:
                 if stack == 0:
                     raw = raw[s_idx : i+1]
                     break
+        
         try: return json.loads(raw)
         except:
             try: return ast.literal_eval(raw)
@@ -171,12 +189,14 @@ class DataParserLogic:
             if not isinstance(c, dict): continue
             cats = c.get("categories") or c.get("category") or c.get("label_map")
             if not cats: continue
-            if isinstance(cats, dict): 
-                if all(isinstance(k, (str,int)) and isinstance(v, str) for k,v in cats.items()):
-                    for k,v in cats.items():
+            if isinstance(cats, dict):
+                # Check if it's id->label dict or dict of dicts
+                if all(isinstance(v, str) for v in cats.values()):
+                    for k, v in cats.items():
                         try: mapping[int(k)] = v
                         except: pass
-                else: cats = list(cats.values())
+                else:
+                    cats = list(cats.values())
             if isinstance(cats, list):
                 for cat in cats:
                     if isinstance(cat, dict):
@@ -190,32 +210,43 @@ class DataParserLogic:
     @staticmethod
     def _find_renderables(data: Any, items: List[Dict], label_map: Dict, parent_label: Optional[str] = None):
         if not data: return
+        
         if isinstance(data, dict):
+            # Parallel arrays check
             list_keys = [k for k in data.keys() if isinstance(data[k], list)]
             l_key = next((k for k in list_keys if k in LABEL_KEYS), None)
             b_key = next((k for k in list_keys if k in BBOX_KEYS), None)
+            
             if l_key and b_key and len(data[l_key]) == len(data[b_key]):
                 for i, box in enumerate(data[b_key]):
                     if DataParserLogic._is_bbox_like(box):
                         items.append({'type': 'bbox', 'values': box, 'label': str(data[l_key][i])})
                 return
+
             single = DataParserLogic._dict_to_item(data, label_map, parent_label)
-            if single: 
+            if single:
                 items.append(single)
                 return
+
             curr_lbl = DataParserLogic._resolve_label(data, label_map, parent_label)
-            for v in data.values(): DataParserLogic._find_renderables(v, items, label_map, curr_lbl)
+            for v in data.values():
+                DataParserLogic._find_renderables(v, items, label_map, curr_lbl)
+        
         elif isinstance(data, list):
+            # Check if list is [x,y,w,h] itself
             single = DataParserLogic._list_to_item(data)
             if single:
                 if parent_label: single['label'] = parent_label
                 items.append(single)
                 return
-            for v in data: DataParserLogic._find_renderables(v, items, label_map, parent_label)
+            
+            # Else recurse
+            for v in data:
+                DataParserLogic._find_renderables(v, items, label_map, parent_label)
 
     @staticmethod
     def _resolve_label(data: Dict, label_map: Dict, fallback: Optional[str]) -> Optional[str]:
-        for k in LABEL_KEYS: 
+        for k in LABEL_KEYS:
             if k in data: return str(data[k])
         if "category_id" in data:
             try: return label_map.get(int(data["category_id"]), fallback)
@@ -226,6 +257,7 @@ class DataParserLogic:
     def _dict_to_item(data: Dict, label_map: Dict, parent_label: Optional[str]) -> Optional[Dict]:
         lbl = DataParserLogic._resolve_label(data, label_map, parent_label)
         keys = set(k.lower() for k in data.keys())
+        
         if {"x", "y", "w", "h"} <= keys:
             return {'type': 'bbox', 'values': [data[k] for k in "xywh"], 'label': lbl, 'source_format': 'xywh'}
         if {"x1", "y1", "x2", "y2"} <= keys:
@@ -234,6 +266,7 @@ class DataParserLogic:
             return {'type': 'bbox', 'values': [data[k] for k in ["left","top","right","bottom"]], 'label': lbl, 'source_format': 'ltrb'}
         if {"x", "y"} <= keys:
             return {'type': 'point', 'values': [data["x"], data["y"]], 'label': lbl}
+        
         for k in BBOX_KEYS:
             if k in data and DataParserLogic._is_bbox_like(data[k]):
                 return {'type': 'bbox', 'values': data[k], 'label': lbl}
@@ -252,25 +285,36 @@ class DataParserLogic:
         if DataParserLogic._is_polygon_like(data): return {'type': 'polygon', 'values': data}
         if DataParserLogic._is_mask_like(data): return {'type': 'mask', 'values': data}
         return None
-    
-    @staticmethod
-    def _is_numeric(x): return isinstance(x, (int, float, str)) and str(x).replace('.','',1).isdigit()
 
     @staticmethod
-    def _is_bbox_like(d): 
-        # Relaxed check to allow strings that look like numbers
-        return isinstance(d, list) and len(d) == 4
+    def _is_numeric(x):
+        # Robust check using float conversion
+        try:
+            float(x)
+            return True
+        except (ValueError, TypeError):
+            return False
 
     @staticmethod
-    def _is_point_like(d): 
-        return isinstance(d, list) and len(d) == 2
+    def _is_bbox_like(d):
+        return isinstance(d, list) and len(d) == 4 and all(DataParserLogic._is_numeric(x) for x in d)
+
+    @staticmethod
+    def _is_point_like(d):
+        return isinstance(d, list) and len(d) == 2 and all(DataParserLogic._is_numeric(x) for x in d)
 
     @staticmethod
     def _is_polygon_like(d):
         if not isinstance(d, list) or not d: return False
-        if len(d) >= 6 and len(d) % 2 == 0: return True # Flat
-        if len(d) >= 3 and isinstance(d[0], list) and len(d[0])==2: return True # Points
-        if len(d) == 1 and isinstance(d[0], list): return DataParserLogic._is_polygon_like(d[0])
+        # Flat list
+        if all(DataParserLogic._is_numeric(x) for x in d):
+            return len(d) >= 6 and len(d) % 2 == 0
+        # List of points
+        if all(DataParserLogic._is_point_like(x) for x in d):
+            return len(d) >= 3
+        # Nested flat list (COCO)
+        if len(d) == 1 and isinstance(d[0], list):
+            return DataParserLogic._is_polygon_like(d[0])
         return False
 
     @staticmethod
@@ -278,6 +322,7 @@ class DataParserLogic:
         if not isinstance(d, list) or not d: return False
         if not isinstance(d[0], list): return False
         return len(d[0]) > 0 
+
 
 # --- Logic: Rendering (Node 2) ---
 
@@ -293,12 +338,10 @@ class RendererLogic:
     def render(image: Image.Image, items: List[Dict]) -> Tuple[Image.Image, Image.Image, List[Dict]]:
         w, h = image.size
         
-        # Canvas
         draw = ImageDraw.Draw(image, "RGBA")
         try: font = ImageFont.load_default()
         except: font = None
         
-        # Mask Canvas (Black)
         mask_image = Image.new("L", (w, h), 0)
         mask_draw = ImageDraw.Draw(mask_image)
         
@@ -315,25 +358,23 @@ class RendererLogic:
             outline = color + (255,)
             fill = color + (60,)
             
-            # --- BBox ---
+            # Helper to draw
             if itype == 'bbox':
                 pts = RendererLogic._scale_points(points, w, h, mode)
                 if len(pts) == 4:
-                    x1, y1, x2, y2 = pts[0], pts[1], pts[2], pts[3]
+                    x1, y1, x2, y2 = pts
                     
-                    # Handle Edge Padding (Parser couldn't resolve this)
                     if fmt == 'edge_padding':
-                        # points are [left, top, right_pad, bottom_pad]
-                        x1, y1 = pts[0], pts[1]
-                        x2, y2 = w - pts[2], h - pts[3]
+                        # x1=left, y1=top, x2=right_pad, y2=bottom_pad
+                        # Convert to absolute coords
+                        x2 = w - x2
+                        y2 = h - y2
                     
-                    # Draw
                     draw.rectangle((x1, y1, x2, y2), outline=outline, fill=fill, width=3)
                     if label: RendererLogic._draw_label(draw, x1, y1, label, font, color)
                     mask_draw.rectangle((x1, y1, x2, y2), fill=255)
                     processed_meta.append({"type": "bbox", "coords": [x1, y1, x2, y2], "label": label})
-            
-            # --- Polygon ---
+
             elif itype == 'polygon':
                 pts = RendererLogic._scale_points(points, w, h, mode)
                 poly_pts = [(pts[j], pts[j+1]) for j in range(0, len(pts), 2)]
@@ -343,7 +384,6 @@ class RendererLogic:
                     mask_draw.polygon(poly_pts, fill=255)
                     processed_meta.append({"type": "polygon", "coords": poly_pts, "label": label})
 
-            # --- Point ---
             elif itype == 'point':
                 pts = RendererLogic._scale_points(points, w, h, mode)
                 if len(pts) == 2:
@@ -354,7 +394,6 @@ class RendererLogic:
                     mask_draw.ellipse((cx-r, cy-r, cx+r, cy+r), fill=255)
                     processed_meta.append({"type": "point", "coords": pts, "label": label})
             
-            # --- Mask ---
             elif itype == 'mask':
                 m_img = RendererLogic._proc_mask(points, w, h)
                 if m_img:
@@ -362,7 +401,7 @@ class RendererLogic:
                     ov_draw = ImageDraw.Draw(overlay)
                     ov_draw.bitmap((0,0), m_img, fill=fill)
                     image = Image.alpha_composite(image.convert('RGBA'), overlay).convert('RGB')
-                    draw = ImageDraw.Draw(image, "RGBA") 
+                    draw = ImageDraw.Draw(image, "RGBA") # Refresh draw ctx
                     mask_image.paste(255, (0,0), m_img)
                     if label: RendererLogic._draw_label(draw, 10, 10+(i*25), label, font, color)
                     processed_meta.append({"type": "mask", "label": label})
@@ -374,7 +413,7 @@ class RendererLogic:
         if not raw_pts: return []
         if mode == 'absolute':
             return [float(x) for x in raw_pts]
-        # Normalized scaling
+        # Normalized
         scaled = []
         for i, val in enumerate(raw_pts):
             scale = w if (i % 2 == 0) else h
@@ -402,6 +441,7 @@ class RendererLogic:
         y_pos = y - th - 6 if y - th - 6 > 0 else y + 4
         draw.rectangle((x, y_pos, x+tw+8, y_pos+th+4), fill=(0,0,0,180))
         draw.text((x+4, y_pos+2), text, fill=(255,255,255), font=font)
+
 
 # --- ComfyUI Nodes ---
 
@@ -485,7 +525,6 @@ class RenderAnnotations(io.ComfyNode):
             items = []
             raw_items = data_batch[i % len(data_batch)] if data_batch else []
             
-            # Robust flattening
             if isinstance(raw_items, list):
                 for x in raw_items:
                     if isinstance(x, dict): items.append(x)
