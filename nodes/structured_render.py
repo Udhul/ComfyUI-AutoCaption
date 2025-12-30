@@ -287,6 +287,10 @@ class RendererLogic:
         processed_meta = []
         
         for i, item_dict in enumerate(items):
+            # Defensive check: if item_dict is somehow a list, skip or log
+            if not isinstance(item_dict, dict):
+                continue
+                
             # Rehydrate dict to simple object access
             item_type = item_dict.get('type')
             values = item_dict.get('values')
@@ -479,18 +483,14 @@ class RenderAnnotations(io.ComfyNode):
 
     @classmethod
     def execute(cls, image_in, annotations, bbox_format, coord_mode) -> io.NodeOutput:
-        # Arguments match Input IDs: image_in, annotations, bbox_format, coord_mode
-        
-        # Unpack widget lists (standard V3 list behavior)
+        # Arguments match Input IDs
         fmt = bbox_format[0]
         mode = coord_mode[0]
         
-        # Flatten image batch to list of tensors
-        # image_in might be [List of Tensors] or [Tensor(B,H,W,C)]
+        # Flatten image batch
         all_tensors = []
         if isinstance(image_in, list):
             for item in image_in:
-                # if item is [B,H,W,C], split it
                 if item.ndim == 4:
                     all_tensors.extend([item[i] for i in range(item.shape[0])])
                 else:
@@ -501,7 +501,6 @@ class RenderAnnotations(io.ComfyNode):
             else:
                 all_tensors = [image_in]
         
-        # 'annotations' is a List of Lists of Dicts
         data_batch = annotations if isinstance(annotations, list) else [annotations]
         
         out_tensors = []
@@ -513,8 +512,20 @@ class RenderAnnotations(io.ComfyNode):
         count = len(all_tensors)
         
         for i in range(count):
-            # Cycle data if fewer annotations than images
-            items = data_batch[i % len(data_batch)] if data_batch else []
+            raw_items = data_batch[i % len(data_batch)] if data_batch else []
+            
+            # Robust flattening / validation logic to prevent "list has no attribute get" error
+            valid_items = []
+            if isinstance(raw_items, list):
+                for x in raw_items:
+                    if isinstance(x, dict):
+                        valid_items.append(x)
+                    elif isinstance(x, list):
+                        # Handle case where input was nested deeper than expected
+                        # e.g. [[Dict], [Dict]] -> [Dict, Dict]
+                        for sub in x:
+                            if isinstance(sub, dict):
+                                valid_items.append(sub)
             
             # Prepare image
             tensor = all_tensors[i]
@@ -522,13 +533,12 @@ class RenderAnnotations(io.ComfyNode):
             pil_img = Image.fromarray(arr).convert("RGB")
             
             # Render
-            res_img, meta = RendererLogic.render(pil_img, items, fmt, mode)
+            res_img, meta = RendererLogic.render(pil_img, valid_items, fmt, mode)
             
             # Save
             out_meta.append(meta)
             res_arr = np.array(res_img).astype(np.float32) / 255.0
             out_tensors.append(torch.from_numpy(res_arr))
             
-        # Re-stack
         final_tensor = torch.stack(out_tensors) if out_tensors else torch.empty(0)
         return io.NodeOutput(final_tensor, out_meta)
