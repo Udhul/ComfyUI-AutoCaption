@@ -244,23 +244,31 @@ class LMStudioCaptioner(io.ComfyNode):
         model_name, model_type = _extract_model_metadata(model_name)
         host = (host or "").strip()
         image = IMAGE
+        
         has_linked_message = any(
             isinstance(mapping, dict) and "message" in mapping for mapping in input_types
         )
-        normalized_messages = cls._normalize_messages(message)
+        
         if not host:
             return "Host must be provided."
+        
         if model_name in [NO_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
             return (
                 f"LM Studio integration not ready on port {port}. "
                 "Check if LM Studio is running and has models downloaded."
             )
+            
         if model_type == "llm" and image is not None:
             return "Selected model does not support images. Remove image input or choose a VLM."
-        if has_linked_message and not normalized_messages:
+            
+        # If message is linked, bypass validation of the message content
+        if has_linked_message:
             return True
+            
+        normalized_messages = cls._normalize_messages(message)
         if not any(text.strip() for text in normalized_messages):
             return "Provide at least one non-empty message."
+            
         return True
 
     @classmethod
