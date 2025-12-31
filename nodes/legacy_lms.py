@@ -158,7 +158,6 @@ class LMStudioCaptioner(io.ComfyNode):
                         "Describe this image in one paragraph. Output the description raw text only. "
                         "Nothing else."
                     ),
-                    force_input=True,
                     tooltip=(
                         "The message to the model: Prompt, instructions or question to ask the model."
                     ),
@@ -232,11 +231,13 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def validate_inputs(cls, **kwargs):
+        input_types = kwargs.get("input_types") or []
         model_name, model_type = _extract_model_metadata(kwargs.get("model_name"))
         port = kwargs.get("port")
         host = (kwargs.get("host") or "").strip()
         message = kwargs.get("message")
         image = kwargs.get("IMAGE")
+        has_linked_message = any("message" in mapping for mapping in input_types)
         normalized_messages = cls._normalize_messages(message)
         if not host:
             return "Host must be provided."
@@ -247,6 +248,8 @@ class LMStudioCaptioner(io.ComfyNode):
             )
         if model_type == "llm" and image is not None:
             return "Selected model does not support images. Remove image input or choose a VLM."
+        if message is None and has_linked_message:
+            return True
         if not any(text.strip() for text in normalized_messages):
             return "Provide at least one non-empty message."
         return True
@@ -421,6 +424,8 @@ class LMStudioCaptioner(io.ComfyNode):
         if isinstance(message, list):
             messages = []
             for item in message:
+                if item is None:
+                    continue
                 messages.extend(cls._normalize_messages(item))
             return messages
         return [str(message)]
