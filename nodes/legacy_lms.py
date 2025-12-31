@@ -240,35 +240,37 @@ class LMStudioCaptioner(io.ComfyNode):
         input_types=None,
         **kwargs,
     ):
-        input_types = input_types or []
         model_name, model_type = _extract_model_metadata(model_name)
         host = (host or "").strip()
         image = IMAGE
         
-        has_linked_message = any(
-            isinstance(mapping, dict) and "message" in mapping for mapping in input_types
-        )
-        
+        # Check if message is linked:
+        # 1. input_types is a dict/list containing "message"
+        # 2. OR message is None (implies it was not passed as a widget value)
+        is_message_linked = (message is None)
+        if not is_message_linked and input_types:
+            if isinstance(input_types, dict) and "message" in input_types:
+                is_message_linked = True
+            elif isinstance(input_types, list) and "message" in input_types:
+                is_message_linked = True
+
         if not host:
             return "Host must be provided."
-        
         if model_name in [NO_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
             return (
                 f"LM Studio integration not ready on port {port}. "
                 "Check if LM Studio is running and has models downloaded."
             )
-            
         if model_type == "llm" and image is not None:
             return "Selected model does not support images. Remove image input or choose a VLM."
-            
-        # If message is linked, bypass validation of the message content
-        if has_linked_message:
+        
+        # If message is linked, we assume validity (it will be checked at runtime if empty)
+        if is_message_linked:
             return True
-            
+
         normalized_messages = cls._normalize_messages(message)
         if not any(text.strip() for text in normalized_messages):
             return "Provide at least one non-empty message."
-            
         return True
 
     @classmethod
@@ -304,8 +306,11 @@ class LMStudioCaptioner(io.ComfyNode):
         base_url = _get_base_url(host, port)
         images = cls._normalize_images(IMAGE)
         messages = cls._normalize_messages(message)
+        
+        # Runtime check for content
         if not any(text.strip() for text in messages):
             raise RuntimeError("Provide at least one non-empty message.")
+            
         keep_model_in_ram = True # Keep lms model in system RAM when offloading from VRAM
         request_groups = cls._build_request_groups(
             images,
@@ -438,7 +443,7 @@ class LMStudioCaptioner(io.ComfyNode):
     def _normalize_messages(cls, message):
         if message is None:
             return []
-        if isinstance(message, list):
+        if isinstance(message, (list, tuple)):
             messages = []
             for item in message:
                 if item is None:
