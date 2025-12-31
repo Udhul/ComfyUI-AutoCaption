@@ -90,7 +90,7 @@ def save_config_settings(host: str, port: int) -> None:
 
 NO_CONNECTION_OPTION = "Start LM Studio Server & Refresh"
 NO_MODELS_OPTION = "No LLM or VLM Models Found"
-INFERENCE_MODES = ["per_image", "grouped"]
+INFERENCE_MODES = ["per_input", "grouped"]
 
 
 def get_available_models(host: str = "127.0.0.1", port: str | int = 1234) -> list[str]:
@@ -165,11 +165,11 @@ class LMStudioCaptioner(io.ComfyNode):
                 io.Combo.Input(
                     "inference_mode",
                     options=INFERENCE_MODES,
-                    default="per_image",
+                    default="per_input",
                     display_name="Inference Mode",
                     tooltip=(
-                        "Choose how to dispatch requests: per_image runs once per image; "
-                        "grouped sends all images in a single request."
+                        "Choose how to dispatch requests: per_input runs once per input entry; "
+                        "grouped sends all inputs in a single request."
                     ),
                 ),
                 io.Float.Input(
@@ -230,12 +230,30 @@ class LMStudioCaptioner(io.ComfyNode):
         return Image.fromarray(i)
 
     @classmethod
-    def validate_inputs(cls, **kwargs):
-        model_name, model_type = _extract_model_metadata(kwargs.get("model_name"))
-        port = kwargs.get("port")
-        host = (kwargs.get("host") or "").strip()
-        message = kwargs.get("message") or ""
-        image = kwargs.get("IMAGE")
+    def validate_inputs(
+        cls,
+        message=None,
+        IMAGE=None,
+        model_name=None,
+        host=None,
+        port=None,
+        input_types=None,
+        **kwargs,
+    ):
+        model_name, model_type = _extract_model_metadata(model_name)
+        host = (host or "").strip()
+        image = IMAGE
+        
+        # Check if message is linked:
+        # 1. input_types is a dict/list containing "message"
+        # 2. OR message is None (implies it was not passed as a widget value)
+        is_message_linked = (message is None)
+        if not is_message_linked and input_types:
+            if isinstance(input_types, dict) and "message" in input_types:
+                is_message_linked = True
+            elif isinstance(input_types, list) and "message" in input_types:
+                is_message_linked = True
+
         if not host:
             return "Host must be provided."
         if model_name in [NO_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
@@ -245,8 +263,14 @@ class LMStudioCaptioner(io.ComfyNode):
             )
         if model_type == "llm" and image is not None:
             return "Selected model does not support images. Remove image input or choose a VLM."
-        if not message.strip() and image is None:
-            return "Provide at least one image or a non-empty message."
+        
+        # If message is linked, we assume validity (it will be checked at runtime if empty)
+        if is_message_linked:
+            return True
+
+        normalized_messages = cls._normalize_messages(message)
+        if not any(text.strip() for text in normalized_messages):
+            return "Provide at least one non-empty message."
         return True
 
     @classmethod
@@ -281,31 +305,35 @@ class LMStudioCaptioner(io.ComfyNode):
         results = []
         base_url = _get_base_url(host, port)
         images = cls._normalize_images(IMAGE)
+        messages = cls._normalize_messages(message)
+        
+        # Runtime check for content
+        if not any(text.strip() for text in messages):
+            raise RuntimeError("Provide at least one non-empty message.")
+            
         keep_model_in_ram = True # Keep lms model in system RAM when offloading from VRAM
-        total_steps = 1
-        if inference_mode == "per_image" and images:
-            total_steps = len(images)
-        progress = comfy_utils.ProgressBar(total_steps, node_id=unique_id)
+        request_groups = cls._build_request_groups(
+            images,
+            messages,
+            inference_mode=inference_mode,
+        )
+        progress = comfy_utils.ProgressBar(len(request_groups), node_id=unique_id)
 
         with silence_lms_logs():
             try:
-                image_groups = cls._build_image_groups(
-                    images,
-                    inference_mode=inference_mode,
-                )
                 if model_management.processing_interrupted():
                     logger.info("LMS: Processing interrupted by user.")
                     return io.NodeOutput(block_execution="Execution interrupted.")
 
-                for group_index, image_group in enumerate(image_groups):
+                for group_index, (text, image_group) in enumerate(request_groups):
                     try:
                         if model_management.processing_interrupted():
                             logger.info("LMS: Processing interrupted by user.")
                             return io.NodeOutput(block_execution="Execution interrupted.")
-                        messages = cls._build_messages(message, image_group)
+                        messages_payload = cls._build_messages(text, image_group)
                         payload = {
                             "model": model_name,
-                            "messages": messages,
+                            "messages": messages_payload,
                             "temperature": temperature,
                             "seed": seed,
                             "keepModelInMemory": keep_model_in_ram
@@ -412,12 +440,32 @@ class LMStudioCaptioner(io.ComfyNode):
         return [image]
 
     @classmethod
-    def _build_image_groups(cls, images, inference_mode: str):
-        if not images:
-            return [[]]
-        if inference_mode == "per_image":
-            return [[image] for image in images]
-        return [images]
+    def _normalize_messages(cls, message):
+        if message is None:
+            return []
+        if isinstance(message, (list, tuple)):
+            messages = []
+            for item in message:
+                if item is None:
+                    continue
+                messages.extend(cls._normalize_messages(item))
+            return messages
+        return [str(message)]
+
+    @classmethod
+    def _build_request_groups(cls, images, messages, inference_mode: str):
+        if inference_mode == "grouped":
+            grouped_text = "\n\n".join(text for text in messages if text.strip())
+            return [(grouped_text, images)]
+        image_count = len(images)
+        message_count = len(messages)
+        total = max(image_count, message_count, 1)
+        groups = []
+        for idx in range(total):
+            text = messages[idx % message_count] if message_count else ""
+            image_group = [images[idx % image_count]] if image_count else []
+            groups.append((text, image_group))
+        return groups
 
     @classmethod
     def _unload_model(cls, host: str, port: int, model_name: str) -> None:
