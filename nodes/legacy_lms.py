@@ -230,14 +230,23 @@ class LMStudioCaptioner(io.ComfyNode):
         return Image.fromarray(i)
 
     @classmethod
-    def validate_inputs(cls, **kwargs):
-        input_types = kwargs.get("input_types") or []
-        model_name, model_type = _extract_model_metadata(kwargs.get("model_name"))
-        port = kwargs.get("port")
-        host = (kwargs.get("host") or "").strip()
-        message = kwargs.get("message")
-        image = kwargs.get("IMAGE")
-        has_linked_message = any("message" in mapping for mapping in input_types)
+    def validate_inputs(
+        cls,
+        message=None,
+        IMAGE=None,
+        model_name=None,
+        host=None,
+        port=None,
+        input_types=None,
+        **kwargs,
+    ):
+        input_types = input_types or []
+        model_name, model_type = _extract_model_metadata(model_name)
+        host = (host or "").strip()
+        image = IMAGE
+        has_linked_message = any(
+            isinstance(mapping, dict) and "message" in mapping for mapping in input_types
+        )
         normalized_messages = cls._normalize_messages(message)
         if not host:
             return "Host must be provided."
@@ -248,7 +257,7 @@ class LMStudioCaptioner(io.ComfyNode):
             )
         if model_type == "llm" and image is not None:
             return "Selected model does not support images. Remove image input or choose a VLM."
-        if message is None and has_linked_message:
+        if has_linked_message and not normalized_messages:
             return True
         if not any(text.strip() for text in normalized_messages):
             return "Provide at least one non-empty message."
