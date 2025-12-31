@@ -1,24 +1,21 @@
 import json
 import ast
-import logging
 import re
-from typing import Any, List, Dict, Tuple, Optional
+from typing import Any, List, Dict, Tuple, Optional, Union
 from dataclasses import dataclass, asdict
 
 import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageFont
 
-from comfy_api.latest import io 
-
-logger = logging.getLogger(__name__)
+from comfy_api.latest import io
 
 # --- Constants ---
 BBOX_FORMATS = ["auto", "xyxy", "xywh", "ltrb", "edge_padding"]
 COORD_MODES = ["auto", "absolute", "normalized"]
 LABEL_KEYS = {"label", "name", "class", "category", "text", "caption"}
 BBOX_KEYS = {"bbox", "bbox_2d", "box", "rect", "boxes", "rects"}
-POLYGON_KEYS = {"polygon", "segmentation", "poly", "points", "polygons"}
+POLYGON_KEYS = {"polygon", "segmentation", "poly", "polygons"}
 POINT_KEYS = {"point", "keypoint", "points", "keypoints"}
 MASK_KEYS = {"mask", "masks"}
 
@@ -225,7 +222,10 @@ class DataParserLogic:
 
             single = DataParserLogic._dict_to_item(data, label_map, parent_label)
             if single:
-                items.append(single)
+                if isinstance(single, list):
+                    items.extend(single)
+                else:
+                    items.append(single)
                 return
 
             curr_lbl = DataParserLogic._resolve_label(data, label_map, parent_label)
@@ -254,7 +254,11 @@ class DataParserLogic:
         return fallback
 
     @staticmethod
-    def _dict_to_item(data: Dict, label_map: Dict, parent_label: Optional[str]) -> Optional[Dict]:
+    def _dict_to_item(
+        data: Dict,
+        label_map: Dict,
+        parent_label: Optional[str]
+    ) -> Optional[Union[Dict, List[Dict]]]:
         lbl = DataParserLogic._resolve_label(data, label_map, parent_label)
         keys = set(k.lower() for k in data.keys())
         
@@ -266,10 +270,17 @@ class DataParserLogic:
             return {'type': 'bbox', 'values': [data[k] for k in ["left","top","right","bottom"]], 'label': lbl, 'source_format': 'ltrb'}
         if {"x", "y"} <= keys:
             return {'type': 'point', 'values': [data["x"], data["y"]], 'label': lbl}
-        
+
         for k in BBOX_KEYS:
             if k in data and DataParserLogic._is_bbox_like(data[k]):
                 return {'type': 'bbox', 'values': data[k], 'label': lbl}
+        for k in POINT_KEYS:
+            if k in data:
+                value = data[k]
+                if DataParserLogic._is_point_like(value):
+                    return {'type': 'point', 'values': value, 'label': lbl}
+                if isinstance(value, list) and value and all(DataParserLogic._is_point_like(p) for p in value):
+                    return [{'type': 'point', 'values': p, 'label': lbl} for p in value]
         for k in POLYGON_KEYS:
             if k in data and DataParserLogic._is_polygon_like(data[k]):
                 return {'type': 'polygon', 'values': data[k], 'label': lbl}
