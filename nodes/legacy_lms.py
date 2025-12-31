@@ -158,6 +158,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         "Describe this image in one paragraph. Output the description raw text only. "
                         "Nothing else."
                     ),
+                    force_input=True,
                     tooltip=(
                         "The message to the model: Prompt, instructions or question to ask the model."
                     ),
