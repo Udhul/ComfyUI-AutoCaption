@@ -151,6 +151,7 @@ class LMStudioCaptioner(io.ComfyNode):
             description=(
                 "Captions images using (Vision) Language Models (VLM/LLM) via LM Studio. "
                 "Supports text-only prompts, per-image batching, or grouped image inference."
+                "Requires at least one message or image as input."
             ),
             inputs=[
                 io.Image.Input(
@@ -174,7 +175,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         "Nothing else."
                     ),
                     tooltip=(
-                        "The message to the model: Prompt, instructions or question to ask the model."
+                        "(Optional) The message to the model: Prompt, instructions or question to ask the model."
                     ),
                 ),
                 io.Combo.Input(
@@ -183,9 +184,9 @@ class LMStudioCaptioner(io.ComfyNode):
                     default="per_input",
                     display_name="Inference Mode",
                     tooltip=(
-                        "Choose how to dispatch requests: per_input pairs items and repeats the last "
-                        "image/text when counts differ; grouped sends all images with concatenated text "
-                        "in a single request."
+                        "Choose how to dispatch requests:"
+                        "'per_input' pairs items and repeats the last image/text when counts differ; "
+                        "'grouped' sends all images with concatenated text in a single request."
                     ),
                 ),
                 io.Float.Input(
