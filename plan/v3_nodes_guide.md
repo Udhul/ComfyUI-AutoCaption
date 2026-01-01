@@ -76,6 +76,7 @@ From `comfy_api/latest/_io.py`:
 - `is_input_list`: Equivalent of `INPUT_IS_LIST = True` in V1.
 - `is_output_node`: Equivalent of `OUTPUT_NODE = True` in V1.
 - `is_deprecated`, `is_experimental`: Deprecation flags.
+- `is_api_node`: Marks a node as an API node (adds auth/api key hidden inputs).
 - `not_idempotent`: Disables cache reuse for non-deterministic nodes.
 - `enable_expand`: Allows `NodeOutput(expand=...)` for graph expansion.
 
@@ -101,52 +102,87 @@ UI labels with `display_name` on inputs/outputs.
 
 ---
 
-## 3) Defining Inputs & Outputs
+## 3) Inputs & Outputs (Types, Widgets, and Options)
 
-### Basic inputs (string, int, float, bool)
-V3 uses typed input objects, e.g.:
-```python
-inputs=[
-    io.String.Input("text", multiline=True, default="", tooltip="...", force_input=True),
-    io.Int.Input("index", default=0, min=-1000, max=1000, display_mode=io.NumberDisplay.number),
-    io.Boolean.Input("enabled", default=True),
-]
-```
+### Base input/output fields (applies to all inputs/outputs)
+Inputs (`io.*.Input`) share these common options:
+- `id`: Internal name (unique within node).
+- `display_name`: UI label (optional).
+- `optional`: Allow missing input.
+- `tooltip`: Hover text.
+- `lazy`: Defer evaluation until `check_lazy_status` requests it.
+- `raw_link`: When true, provides raw link data instead of evaluated value.
+- `extra_dict`: Escape hatch for frontend metadata.
 
-### Common ComfyUI types
-`io.Image.Input`, `io.Mask.Input`, `io.Latent.Input`, `io.Conditioning.Input`, `io.Model.Input`, `io.VAE.Input`, `io.CLIP.Input`, etc.
+Widget-based inputs (e.g., `io.String.Input`, `io.Int.Input`) also support:
+- `default`: Default widget value.
+- `socketless`: Render widget without input socket.
+- `force_input`: Require a link even if a widget exists.
+
+Outputs (`io.*.Output`) support:
+- `display_name`: UI label.
+- `tooltip`: Hover text.
+- `is_output_list`: Marks the output as list output (`OUTPUT_IS_LIST`).
+
+### Common widget parameters by type
+**Boolean** (`io.Boolean.Input`)
+- `default`, `label_on`, `label_off`
+
+**Int** (`io.Int.Input`)
+- `default`, `min`, `max`, `step`, `display_mode`, `control_after_generate`
+
+**Float** (`io.Float.Input`)
+- `default`, `min`, `max`, `step`, `round`, `display_mode`
+
+**String** (`io.String.Input`)
+- `default`, `multiline`, `placeholder`, `dynamic_prompts`
+
+**Combo** (`io.Combo.Input`)
+- `options`, `default`, `control_after_generate`, `upload`, `image_folder`, `remote`
+
+**MultiCombo** (`io.MultiCombo.Input`)
+- `options`, `default`, `placeholder`, `chip`
+
+### Other common ComfyUI types
+`io.Image`, `io.Mask`, `io.Latent`, `io.Conditioning`, `io.Model`, `io.VAE`, `io.CLIP`, `io.Audio`, `io.Video`,
+`io.ControlNet`, `io.LoraModel`, `io.ClipVision`, `io.Sampler`, `io.Sigmas`, and more are available in
+`comfy_api/latest/_io.py`. Use these where appropriate to match built-in node types.
 
 ### Optional inputs
 Every input constructor accepts `optional=True` to model V1’s `optional` section.
 
-### Combo (dropdown)
-```python
-io.Combo.Input("mode", options=["option_a", "option_b"], default="option_a")
-```
-
-### Hidden inputs
-V3 uses `Schema.hidden` with `io.Hidden` enums:
-```python
-hidden=[io.Hidden.prompt, io.Hidden.unique_id, io.Hidden.extra_pnginfo]
-```
-These map to the V1 hidden input dict (`PROMPT`, `UNIQUE_ID`, `EXTRA_PNGINFO`, `DYNPROMPT`).
-
-### Custom types
+### Custom and dynamic types
 Two approaches:
 1) Use `@io.comfytype(io_type="MY_CUSTOM_TYPE")` on a class.
 2) Use `io.Custom("MY_CUSTOM_TYPE")` for quick wiring.
 
-### Outputs
-Outputs are defined in `Schema.outputs`, e.g.:
-```python
-outputs=[
-    io.String.Output("selected_text"),
-]
-```
+For wildcard or dynamic matching, consider:
+- `io.AnyType` / `io.MultiType` (wildcards)
+- `io.MatchType` for dynamic matching
+- `io.DynamicCombo` / `io.Autogrow` for dynamically-generated input sets
 
 ---
 
-## 4) Execute Method & NodeOutput
+## 4) Hidden Inputs
+
+V3 uses `Schema.hidden` with `io.Hidden` enums:
+```python
+hidden=[io.Hidden.prompt, io.Hidden.unique_id, io.Hidden.extra_pnginfo]
+```
+
+Available hidden enums:
+- `io.Hidden.unique_id` (node id on the client)
+- `io.Hidden.prompt` (full prompt)
+- `io.Hidden.extra_pnginfo` (PNG metadata dict)
+- `io.Hidden.dynprompt` (dynamic prompt for expansion)
+- `io.Hidden.auth_token_comfy_org`, `io.Hidden.api_key_comfy_org`
+
+`Schema.finalize()` automatically adds the auth/api key hidden values when `is_api_node=True`, and
+adds prompt/extra_pnginfo when `is_output_node=True`.
+
+---
+
+## 5) Execute Method & NodeOutput
 
 ### Execute signature
 - Must be a `@classmethod` named `execute`.
@@ -159,19 +195,25 @@ def execute(cls, text: str) -> io.NodeOutput:
     return io.NodeOutput(text, ui=ui.PreviewText(text))
 ```
 
-Common UI outputs from `comfy_api/latest/_ui.py`:
-- `ui.PreviewImage`
+`io.NodeOutput` accepts:
+- `*args` for output values
+- `ui=...` for UI payloads
+- `expand=...` for node expansion (GraphBuilder)
+- `block_execution=...` to block downstream execution
+
+`NodeOutput` also supports `ExecutionBlocker` (from `comfy_execution.graph_utils`) for conditional blocking.
+
+### Common UI outputs (`comfy_api/latest/_ui.py`)
+- `ui.PreviewImage`, `ui.PreviewMask`
 - `ui.PreviewText`
 - `ui.PreviewAudio`
 - `ui.PreviewVideo`
-- `ui.SavedImages`, `ui.SavedAudios` (for disk outputs)
-
-### Execution blocking
-Use `ExecutionBlocker` for optional outputs or early failures. V3 also supports `NodeOutput(block_execution=...)` in the lower-level API.
+- `ui.PreviewUI3D`
+- `ui.SavedImages`, `ui.SavedAudios`
 
 ---
 
-## 5) Validation, Lazy Evaluation, and Cache Control
+## 6) Validation, Lazy Evaluation, and Cache Control
 
 ### Input validation (V1 VALIDATE_INPUTS → V3 validate_inputs)
 ```python
@@ -183,7 +225,8 @@ def validate_inputs(cls, **kwargs) -> bool | str:
 ```
 
 ### Lazy inputs
-Mark inputs as `lazy=True` in the input definition, then implement `check_lazy_status` to decide which lazy inputs should be evaluated.
+Mark inputs as `lazy=True` in the input definition, then implement `check_lazy_status` to decide which
+lazy inputs should be evaluated.
 
 ### Cache control / fingerprinting
 Use `fingerprint_inputs` to return a stable hash for caching. Equivalent to V1 `IS_CHANGED`.
@@ -193,7 +236,7 @@ Set `Schema.not_idempotent=True` for nodes that must run every time (e.g., rando
 
 ---
 
-## 6) List & Batch Handling
+## 7) List & Batch Handling
 
 V1 list behavior still applies, but in V3 use `Schema.is_input_list=True` (equivalent to `INPUT_IS_LIST=True`).
 
@@ -203,7 +246,7 @@ V1 list behavior still applies, but in V3 use `Schema.is_input_list=True` (equiv
 
 ---
 
-## 7) Node Expansion (GraphBuilder)
+## 8) Node Expansion (GraphBuilder)
 
 For nodes that dynamically build a subgraph, set:
 - `Schema.enable_expand=True`
@@ -215,7 +258,7 @@ Requirements:
 
 ---
 
-## 8) Extension & Entrypoint (Registration)
+## 9) Extension & Entrypoint (Registration)
 
 V3 replaces `NODE_CLASS_MAPPINGS` with an extension entrypoint.
 
@@ -236,21 +279,25 @@ async def comfy_entrypoint() -> ComfyExtension:
 
 ---
 
-## 9) Project-Specific Conventions (Template)
+## 10) Project-Specific Conventions (Template)
 
 Use this section to document conventions for your project. Suggested topics:
 
-### 9.1 Naming + IDs
-- Prefix node IDs with a stable project identifier to avoid collisions.
+### 10.1 Naming + IDs
+- Prefix node IDs with a stable project identifier to avoid collisions (e.g., `MyProjectTextAdder`).
 - Keep display names user-friendly and consistent.
 
-### 9.2 Node grouping / categories
+### 10.2 Node grouping / categories
 - Decide on a category structure (e.g., `my_project/text & utils`, `my_project/debug`).
 
-### 9.3 Migration targets
+### 10.3 Migration targets
 - List the modules that need migration, with notes on any special handling.
+- Example structure:
+  - `nodes/text_utils.py`: text manipulation nodes
+  - `nodes/utils.py`: debugging utilities
+  - `nodes/legacy_backend.py`: legacy compatibility
 
-### 9.4 Shared patterns to standardize
+### 10.4 Shared patterns to standardize
 - Avoid `__init__` state in nodes.
 - Prefer `io.NodeOutput` for clarity and UI attachments.
 - Use `validate_inputs` to surface friendly errors.
@@ -258,7 +305,7 @@ Use this section to document conventions for your project. Suggested topics:
 
 ---
 
-## 10) Suggested V3 Skeleton (Reusable)
+## 11) Suggested V3 Skeleton (Reusable)
 
 ```python
 from comfy_api.latest import io, ui
@@ -284,7 +331,6 @@ class MyProjectTextAdder(io.ComfyNode):
 
     @classmethod
     def execute(cls, text, prefix, postfix) -> io.NodeOutput:
-        # text arrives as list when is_input_list=True
         values = text if isinstance(text, list) else [text]
         result = [f"{prefix}{item}{postfix}" for item in values]
         return io.NodeOutput(result)
@@ -292,7 +338,7 @@ class MyProjectTextAdder(io.ComfyNode):
 
 ---
 
-## 11) Checklist for New Nodes
+## 12) Checklist for New Nodes
 
 1. **Decide node category** (e.g., `my_project/*`).
 2. **Define unique `node_id`** with a project-specific prefix.
@@ -305,7 +351,7 @@ class MyProjectTextAdder(io.ComfyNode):
 
 ---
 
-## 12) Recommended Migration Roadmap (Generic)
+## 13) Recommended Migration Roadmap (Generic)
 
 1. **Create V3 entrypoint** in the package root (`__init__.py` or `entrypoint.py`).
 2. **Migrate one module at a time** (identify a sensible order for your project).
@@ -315,7 +361,7 @@ class MyProjectTextAdder(io.ComfyNode):
 
 ---
 
-## 13) Notes on Compatibility
+## 14) Notes on Compatibility
 
 - V3 nodes are forward-looking and align with ComfyUI’s API evolution.
 - If you need older ComfyUI compatibility, you can:
