@@ -183,8 +183,9 @@ class LMStudioCaptioner(io.ComfyNode):
                     default="per_input",
                     display_name="Inference Mode",
                     tooltip=(
-                        "Choose how to dispatch requests: per_input runs once per input entry; "
-                        "grouped sends all inputs in a single request."
+                        "Choose how to dispatch requests: per_input pairs items and repeats the last "
+                        "image/text when counts differ; grouped sends all images with concatenated text "
+                        "in a single request."
                     ),
                 ),
                 io.Float.Input(
@@ -291,8 +292,8 @@ class LMStudioCaptioner(io.ComfyNode):
             return True
 
         normalized_messages = cls._normalize_messages(message)
-        if not any(text.strip() for text in normalized_messages):
-            return "Provide at least one non-empty message."
+        if image is None and not any(text.strip() for text in normalized_messages):
+            return "Provide at least one non-empty message or an image."
         return True
 
     @classmethod
@@ -339,8 +340,8 @@ class LMStudioCaptioner(io.ComfyNode):
         messages = cls._normalize_messages(message)
         
         # Runtime check for content
-        if not any(text.strip() for text in messages):
-            raise RuntimeError("Provide at least one non-empty message.")
+        if not images and not any(text.strip() for text in messages):
+            raise RuntimeError("Provide at least one non-empty message or an image.")
             
         keep_model_in_ram = True # Keep lms model in system RAM when offloading from VRAM
         request_groups = cls._build_request_groups(
