@@ -110,7 +110,7 @@ class ListItemSelector(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="AutoCaptionListItemSelector",
-            display_name="Select List Item",
+            display_name="Select List/Batch Item by Index",
             category="autocaption/text & utils",
             description=(
                 "Extracts a single element from a list or batch based on the provided index. "

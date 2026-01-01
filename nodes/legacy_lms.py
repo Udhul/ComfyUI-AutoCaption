@@ -197,8 +197,9 @@ class LMStudioCaptioner(io.ComfyNode):
                     step=0.01,
                     display_mode=io.NumberDisplay.number,
                     tooltip=(
-                        "Controls randomness: Lowering results in less random completions. "
-                        "As the temperature approaches zero, the model will become deterministic and repetitive."
+                        "Controls randomness: As the temperature approaches zero, the model becomes more deterministic and repetitive."
+                        "- Lowering will make the model better at instruction following."
+                        "- Raising will make the model more creative."
                     ),
                 ),
                 io.Int.Input(
