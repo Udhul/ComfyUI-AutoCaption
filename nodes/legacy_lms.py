@@ -118,6 +118,13 @@ def get_available_models(host: str = "127.0.0.1", port: str | int = 1234) -> lis
         logger.error("LM Studio connection error on port %s: %s", port, exc)
         return [NO_CONNECTION_OPTION]
 
+def _coerce_scalar(value):
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return None
+        return value[0]
+    return value
+
 
 class LMStudioCaptioner(io.ComfyNode):
     """Captions images using (Vision) Language Models (VLM/LLM) via LM Studio."""
@@ -241,9 +248,10 @@ class LMStudioCaptioner(io.ComfyNode):
         input_types=None,
         **kwargs,
     ):
-        model_value = model_name[0] if isinstance(model_name, list) and model_name else model_name
+        model_value = _coerce_scalar(model_name)
         model_name, model_type = _extract_model_metadata(model_value)
-        host = (host or "").strip()
+        host_value = _coerce_scalar(host)
+        host = (host_value or "").strip()
         image = IMAGE
         
         # Check if message is linked:
@@ -290,9 +298,16 @@ class LMStudioCaptioner(io.ComfyNode):
         unique_id=None,
         IMAGE=None,
     ) -> io.NodeOutput:
+        host = _coerce_scalar(host)
+        port = _coerce_scalar(port)
+        temperature = _coerce_scalar(temperature)
+        seed = _coerce_scalar(seed)
+        unload_model = _coerce_scalar(unload_model)
+        offload_models = _coerce_scalar(offload_models)
+        inference_mode = _coerce_scalar(inference_mode)
         save_config_settings(host, port)
 
-        model_value = model_name[0] if isinstance(model_name, list) and model_name else model_name
+        model_value = _coerce_scalar(model_name)
         model_name, model_type = _extract_model_metadata(model_value)
         if model_type == "llm" and IMAGE is not None:
             raise RuntimeError(
@@ -452,8 +467,6 @@ class LMStudioCaptioner(io.ComfyNode):
         if message is None:
             return []
         if isinstance(message, (list, tuple)):
-            if len(message) == 1 and isinstance(message[0], list):
-                message = message[0]
             messages = []
             for item in message:
                 if item is None:
