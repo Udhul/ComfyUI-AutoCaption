@@ -3,6 +3,8 @@ from comfy_api.latest import io
 
 
 def _normalize_list(value):
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], (list, tuple)):
+        return value[0]
     return value if isinstance(value, list) else [value]
 
 

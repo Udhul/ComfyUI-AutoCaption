@@ -8,11 +8,18 @@ logger = logging.getLogger(__name__)
 any_type = io.Custom("*")
 
 
+def _unwrap_single_list(value):
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], (list, tuple)):
+        return value[0]
+    return value
+
+
 def _flatten_batch_inputs(*inputs):
     flattened = []
     for item in inputs:
         if item is None:
             continue
+        item = _unwrap_single_list(item)
         if isinstance(item, list):
             flattened.extend(item)
         else:
@@ -71,7 +78,8 @@ class PrintText(io.ComfyNode):
     @classmethod
     def execute(cls, text, prefix="DEBUG") -> io.NodeOutput:
         actual_prefix = prefix[0] if isinstance(prefix, list) else prefix
-        items = text if isinstance(text, list) else [text]
+        normalized_text = _unwrap_single_list(text)
+        items = normalized_text if isinstance(normalized_text, list) else [normalized_text]
 
         if len(items) == 1:
             output_content = items[0]
@@ -122,16 +130,29 @@ class ListItemSelector(io.ComfyNode):
         real_index = index[0] if isinstance(index, list) else index
 
         if isinstance(input_data, list) and input_data:
-            work_list = input_data[0] if isinstance(input_data[0], list) else input_data
-            try:
-                return io.NodeOutput(work_list[real_index])
-            except IndexError:
-                logger.error(
-                    "Selector Error: Index %s out of range (Length: %s). Returning last item.",
-                    real_index,
-                    len(work_list),
-                )
-                return io.NodeOutput(work_list[-1])
+            candidate = _unwrap_single_list(input_data)
+            if isinstance(candidate, (list, tuple)):
+                work_list = candidate
+                try:
+                    return io.NodeOutput(work_list[real_index])
+                except IndexError:
+                    logger.error(
+                        "Selector Error: Index %s out of range (Length: %s). Returning last item.",
+                        real_index,
+                        len(work_list),
+                    )
+                    return io.NodeOutput(work_list[-1])
+            if hasattr(candidate, "shape") and len(candidate.shape) == 4:
+                batch_size = candidate.shape[0]
+                index = real_index if -batch_size <= real_index < batch_size else -1
+                if index != real_index:
+                    logger.error(
+                        "Selector Error: Index %s out of range (Length: %s). Returning last item.",
+                        real_index,
+                        batch_size,
+                    )
+                return io.NodeOutput(candidate[index])
+            return io.NodeOutput(candidate)
 
         return io.NodeOutput(input_data)
 
@@ -163,7 +184,6 @@ class BatchCreator(io.ComfyNode):
             outputs=[
                 any_type.Output(
                     "batch",
-                    is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],
@@ -209,7 +229,6 @@ class BatchCreatorLarge(io.ComfyNode):
             outputs=[
                 any_type.Output(
                     "batch",
-                    is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],
@@ -254,7 +273,6 @@ class BatchCreatorExpanding(io.ComfyNode):
             outputs=[
                 any_type.Output(
                     "batch",
-                    is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],
