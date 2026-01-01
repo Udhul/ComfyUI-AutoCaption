@@ -1,6 +1,6 @@
-# ComfyUI V3 Node Development Guide for AutoCaption
+# ComfyUI V3 Node Development Guide (Generalized)
 
-This guide consolidates ComfyUI’s V3 node migration guidance, node backend behavior, and the implementation details available in the upstream `comfy_api` package. It is intended to be the single source of truth for migrating existing AutoCaption nodes and creating new nodes in the modern V3 schema.
+This guide consolidates ComfyUI’s V3 node migration guidance, node backend behavior, and the implementation details available in the upstream `comfy_api` package. It is intended to be a reusable reference for migrating existing nodes and creating new nodes in the modern V3 schema across any project.
 
 ## Sources Consulted
 
@@ -37,9 +37,9 @@ class MyNode(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="AutoCaptionMyNode",
+            node_id="MyProjectMyNode",
             display_name="My Node",
-            category="autocaption/text & utils",
+            category="my_project/text & utils",
             inputs=[...],
             outputs=[...],
             description="...",
@@ -50,12 +50,12 @@ class MyNode(io.ComfyNode):
         # ...
         return io.NodeOutput(result)
 
-class AutoCaptionExtension(ComfyExtension):
+class MyProjectExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
         return [MyNode]
 
 async def comfy_entrypoint() -> ComfyExtension:
-    return AutoCaptionExtension()
+    return MyProjectExtension()
 ```
 
 ---
@@ -66,9 +66,9 @@ In V3, everything about the node is declared via `io.Schema`.
 
 ### Key `Schema` fields
 From `comfy_api/latest/_io.py`:
-- `node_id`: Unique node id (must be globally unique). **Use AutoCaption prefixes**.
+- `node_id`: Unique node id (must be globally unique). Use a project-specific prefix.
 - `display_name`: UI-facing name.
-- `category`: Add Node menu category (e.g., `autocaption/text & utils`).
+- `category`: Add Node menu category (e.g., `my_project/text & utils`).
 - `description`: Tooltip/hover description.
 - `inputs`: List of input objects (`io.String.Input`, `io.Int.Input`, etc.).
 - `outputs`: List of output objects (`io.String.Output`, `io.Image.Output`, etc.).
@@ -222,12 +222,12 @@ V3 replaces `NODE_CLASS_MAPPINGS` with an extension entrypoint.
 ```python
 from comfy_api.latest import ComfyExtension, io
 
-class AutoCaptionExtension(ComfyExtension):
+class MyProjectExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
         return [TextAdderNode, TextReplacerNode, ...]
 
 async def comfy_entrypoint() -> ComfyExtension:
-    return AutoCaptionExtension()
+    return MyProjectExtension()
 ```
 
 **Where to place:**
@@ -236,71 +236,40 @@ async def comfy_entrypoint() -> ComfyExtension:
 
 ---
 
-## 9) Applying V3 Patterns to AutoCaption
+## 9) Project-Specific Conventions (Template)
 
-This section documents how to migrate our existing nodes and how to write new ones consistently.
+Use this section to document conventions for your project. Suggested topics:
 
 ### 9.1 Naming + IDs
-- **Always prefix node IDs** with `AutoCaption` to avoid collisions: e.g., `AutoCaptionTextAdder`.
-- Display names should be user-friendly: “Text Adder”, “LMStudio Captioner”, etc.
+- Prefix node IDs with a stable project identifier to avoid collisions.
+- Keep display names user-friendly and consistent.
 
 ### 9.2 Node grouping / categories
-Keep current categories:
-- `autocaption/text & utils`
-- `autocaption/debug`
-- `autocaption`
+- Decide on a category structure (e.g., `my_project/text & utils`, `my_project/debug`).
 
 ### 9.3 Migration targets
-Current V1 nodes (all in `nodes/`) should be migrated to V3 classes:
-- `nodes/text_utils.py`: `TextAdder`, `TextReplacer`, `ShowText`
-- `nodes/utils.py`: `PrintText`, `ListItemSelector`
-- `nodes/legacy_lms.py`: `LMStudioCaptioner`
+- List the modules that need migration, with notes on any special handling.
 
-#### Guidance per module
-**Text nodes (`text_utils.py`)**
-- `TextAdder` / `TextReplacer`:
-  - Convert INPUT_TYPES to `Schema.inputs` using `io.String.Input`.
-  - `OUTPUT_IS_LIST=True` → handle lists explicitly + use `Schema.is_input_list=True` if needed.
-  - Replace `RETURN_TYPES = ("STRING",)` with `outputs=[io.String.Output("text")]`.
-- `ShowText`:
-  - Use `ui.PreviewText` or our `js/show_text.js` UI depending on the desired UX.
-  - Replace `return {"ui": ...}` with `io.NodeOutput(result, ui=...)`.
-
-**Utility nodes (`utils.py`)**
-- `PrintText`:
-  - Use `Schema.is_output_node=True`.
-  - Maintain list-aware behavior with `Schema.is_input_list=True`.
-- `ListItemSelector`:
-  - If wildcard input is still needed, use `io.Custom("*")` or a dedicated custom type.
-  - V3 supports wildcard input validation via `validate_inputs`.
-
-**Legacy LMStudio (`legacy_lms.py`)**
-- Decide if legacy should remain V1-only (if it depends on V1 behaviors) or be migrated.
-- If migrated:
-  - Convert inputs to V3 types and declare `Schema.is_output_node=True` if it drives workflow end.
-  - For network calls, consider `Schema.not_idempotent=True` to prevent cache reuse when appropriate.
-
-### 9.4 Shared patterns we should standardize
-- **No `__init__`**: all node logic should be in class methods.
-- **Always return `io.NodeOutput`** for clarity and UI attachments.
-- **Use `validate_inputs`** for error messages, not try/except that hides validation errors.
-- **Use `fingerprint_inputs`** for nodes where cache identity must be stable and explicit (e.g., text manipulation).
-- **Prefer `comfy_api.latest`** for new nodes unless pinned versions are needed.
+### 9.4 Shared patterns to standardize
+- Avoid `__init__` state in nodes.
+- Prefer `io.NodeOutput` for clarity and UI attachments.
+- Use `validate_inputs` to surface friendly errors.
+- Use `fingerprint_inputs` when cache identity must be explicit.
 
 ---
 
-## 10) Suggested V3 Skeleton for AutoCaption Nodes
+## 10) Suggested V3 Skeleton (Reusable)
 
 ```python
 from comfy_api.latest import io, ui
 
-class AutoCaptionTextAdder(io.ComfyNode):
+class MyProjectTextAdder(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="AutoCaptionTextAdder",
+            node_id="MyProjectTextAdder",
             display_name="Text Adder",
-            category="autocaption/text & utils",
+            category="my_project/text & utils",
             description="Adds prefix and postfix text.",
             inputs=[
                 io.String.Input("text", force_input=True),
@@ -325,34 +294,31 @@ class AutoCaptionTextAdder(io.ComfyNode):
 
 ## 11) Checklist for New Nodes
 
-1. **Decide node category** (`autocaption/*`).
-2. **Define unique `node_id`** with `AutoCaption` prefix.
+1. **Decide node category** (e.g., `my_project/*`).
+2. **Define unique `node_id`** with a project-specific prefix.
 3. **Write `define_schema`** with inputs/outputs/description.
 4. **Implement `execute`** as a classmethod.
 5. **Add validation/lazy behavior** if needed.
 6. **Attach UI output** using `ui.*` helpers if the node has a visual output.
-7. **Add to extension registry** (`AutoCaptionExtension.get_node_list`).
+7. **Add to extension registry** (`MyProjectExtension.get_node_list`).
 8. **Avoid `NODE_CLASS_MAPPINGS` for V3 nodes**.
 
 ---
 
-## 12) Recommended Migration Roadmap for This Repo
+## 12) Recommended Migration Roadmap (Generic)
 
-1. **Create V3 entrypoint** in the package root (`__init__.py` or new `entrypoint.py`).
-2. **Migrate one module at a time**:
-   - `text_utils.py`
-   - `utils.py`
-   - `legacy_lms.py`
+1. **Create V3 entrypoint** in the package root (`__init__.py` or `entrypoint.py`).
+2. **Migrate one module at a time** (identify a sensible order for your project).
 3. **Keep legacy V1 nodes isolated** if needed (separate module or compatibility flag).
-4. **Update JS integration** to use `ui.PreviewText` or keep custom UI channel in NodeOutput.
-5. **Add regression tests** for text utilities and legacy nodes.
+4. **Update JS integration** to use `ui.PreviewText` or custom UI channels in NodeOutput.
+5. **Add regression tests** for migrated nodes.
 
 ---
 
 ## 13) Notes on Compatibility
 
 - V3 nodes are forward-looking and align with ComfyUI’s API evolution.
-- If we need to keep older ComfyUI compatibility, we can:
+- If you need older ComfyUI compatibility, you can:
   - ship both V1 and V3 nodes (separate modules), or
   - keep V1 nodes in `nodes/legacy_*` and only migrate new nodes to V3.
 
