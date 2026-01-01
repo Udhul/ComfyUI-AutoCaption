@@ -5,8 +5,8 @@ from comfy_api.latest import io
 
 logger = logging.getLogger(__name__)
 
-any_type = io.Custom("*")
-
+match_any_template = io.MatchType.Template("batch_input", allowed_types=io.AnyType) # For fixed size batch nodes
+any_type = io.Custom("*") # For expanding batch node
 
 def _unwrap_single_list(value):
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], (list, tuple)):
@@ -181,19 +181,22 @@ class BatchCreator(io.ComfyNode):
                 "including image dimensions."
             ),
             inputs=[
-                any_type.Input(
+                io.MatchType.Input(
                     "input_1",
+                    match_any_template,
                     tooltip="First item to include in the batch.",
                 ),
-                any_type.Input(
+                io.MatchType.Input(
                     "input_2",
+                    match_any_template,
                     optional=True,
                     tooltip="Second item to include in the batch.",
                 ),
             ],
             outputs=[
-                any_type.Output(
-                    "batch",
+                io.MatchType.Output(
+                    match_any_template,
+                    id="batch",
                     is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
@@ -214,15 +217,17 @@ class BatchCreatorLarge(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         inputs = [
-            any_type.Input(
+            io.MatchType.Input(
                 "input_1",
+                match_any_template,
                 tooltip="First item to include in the batch.",
             )
         ]
         for index in range(2, 11):
             inputs.append(
-                any_type.Input(
+                io.MatchType.Input(
                     f"input_{index}",
+                    match_any_template,
                     optional=True,
                     tooltip=f"Item {index} to include in the batch.",
                 )
@@ -238,8 +243,9 @@ class BatchCreatorLarge(io.ComfyNode):
             ),
             inputs=inputs,
             outputs=[
-                any_type.Output(
-                    "batch",
+                io.MatchType.Output(
+                    match_any_template,
+                    id="batch",
                     is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
