@@ -118,6 +118,21 @@ def get_available_models(host: str = "127.0.0.1", port: str | int = 1234) -> lis
         logger.error("LM Studio connection error on port %s: %s", port, exc)
         return [NO_CONNECTION_OPTION]
 
+def _coerce_scalar(value):
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return None
+        return value[0]
+    return value
+
+
+def _coerce_input_types(value):
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
 
 class LMStudioCaptioner(io.ComfyNode):
     """Captions images using (Vision) Language Models (VLM/LLM) via LM Studio."""
@@ -136,6 +151,7 @@ class LMStudioCaptioner(io.ComfyNode):
             description=(
                 "Captions images using (Vision) Language Models (VLM/LLM) via LM Studio. "
                 "Supports text-only prompts, per-image batching, or grouped image inference."
+                "Requires at least one message or image as input."
             ),
             inputs=[
                 io.Image.Input(
@@ -159,7 +175,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         "Nothing else."
                     ),
                     tooltip=(
-                        "The message to the model: Prompt, instructions or question to ask the model."
+                        "(Optional) The message to the model: Prompt, instructions or question to ask the model."
                     ),
                 ),
                 io.Combo.Input(
@@ -168,8 +184,9 @@ class LMStudioCaptioner(io.ComfyNode):
                     default="per_input",
                     display_name="Inference Mode",
                     tooltip=(
-                        "Choose how to dispatch requests: per_input runs once per input entry; "
-                        "grouped sends all inputs in a single request."
+                        "Choose how to dispatch requests:"
+                        "'per_input' pairs items and repeats the last image/text when counts differ; "
+                        "'grouped' sends all images with concatenated text in a single request."
                     ),
                 ),
                 io.Float.Input(
@@ -221,6 +238,7 @@ class LMStudioCaptioner(io.ComfyNode):
             ],
             hidden=[io.Hidden.unique_id],
             not_idempotent=True,
+            is_input_list=True,
         )
 
     @staticmethod
@@ -240,8 +258,12 @@ class LMStudioCaptioner(io.ComfyNode):
         input_types=None,
         **kwargs,
     ):
-        model_name, model_type = _extract_model_metadata(model_name)
-        host = (host or "").strip()
+        input_types = _coerce_input_types(input_types)
+        model_value = _coerce_scalar(model_name)
+        model_name, model_type = _extract_model_metadata(model_value)
+        host_value = _coerce_scalar(host)
+        host = (host_value or "").strip()
+        port = _coerce_scalar(port)
         image = IMAGE
         
         # Check if message is linked:
@@ -249,10 +271,12 @@ class LMStudioCaptioner(io.ComfyNode):
         # 2. OR message is None (implies it was not passed as a widget value)
         is_message_linked = (message is None)
         if not is_message_linked and input_types:
-            if isinstance(input_types, dict) and "message" in input_types:
-                is_message_linked = True
-            elif isinstance(input_types, list) and "message" in input_types:
-                is_message_linked = True
+            if isinstance(input_types, dict):
+                is_message_linked = "message" in input_types
+            elif isinstance(input_types, list):
+                is_message_linked = any(
+                    isinstance(entry, dict) and "message" in entry for entry in input_types
+                ) or ("message" in input_types)
 
         if not host:
             return "Host must be provided."
@@ -269,8 +293,8 @@ class LMStudioCaptioner(io.ComfyNode):
             return True
 
         normalized_messages = cls._normalize_messages(message)
-        if not any(text.strip() for text in normalized_messages):
-            return "Provide at least one non-empty message."
+        if image is None and not any(text.strip() for text in normalized_messages):
+            return "Provide at least one non-empty message or an image."
         return True
 
     @classmethod
@@ -288,9 +312,18 @@ class LMStudioCaptioner(io.ComfyNode):
         unique_id=None,
         IMAGE=None,
     ) -> io.NodeOutput:
+        host = _coerce_scalar(host)
+        host = (host or "").strip()
+        port = _coerce_scalar(port)
+        temperature = _coerce_scalar(temperature)
+        seed = _coerce_scalar(seed)
+        unload_model = _coerce_scalar(unload_model)
+        offload_models = _coerce_scalar(offload_models)
+        inference_mode = _coerce_scalar(inference_mode)
         save_config_settings(host, port)
 
-        model_name, model_type = _extract_model_metadata(model_name)
+        model_value = _coerce_scalar(model_name)
+        model_name, model_type = _extract_model_metadata(model_value)
         if model_type == "llm" and IMAGE is not None:
             raise RuntimeError(
                 "Selected model does not support images. Remove image input or choose a VLM."
@@ -308,8 +341,8 @@ class LMStudioCaptioner(io.ComfyNode):
         messages = cls._normalize_messages(message)
         
         # Runtime check for content
-        if not any(text.strip() for text in messages):
-            raise RuntimeError("Provide at least one non-empty message.")
+        if not images and not any(text.strip() for text in messages):
+            raise RuntimeError("Provide at least one non-empty message or an image.")
             
         keep_model_in_ram = True # Keep lms model in system RAM when offloading from VRAM
         request_groups = cls._build_request_groups(
@@ -431,10 +464,15 @@ class LMStudioCaptioner(io.ComfyNode):
         if image is None:
             return []
         if isinstance(image, list):
-            images = []
-            for item in image:
-                images.extend(cls._normalize_images(item))
-            return images
+            if len(image) == 1 and isinstance(image[0], list):
+                image = image[0]
+            elif len(image) == 1 and hasattr(image[0], "shape") and len(image[0].shape) == 4:
+                image = image[0]
+            else:
+                images = []
+                for item in image:
+                    images.extend(cls._normalize_images(item))
+                return images
         if hasattr(image, "shape") and len(image.shape) == 4:
             return [image[i] for i in range(image.shape[0])]
         return [image]
@@ -462,8 +500,15 @@ class LMStudioCaptioner(io.ComfyNode):
         total = max(image_count, message_count, 1)
         groups = []
         for idx in range(total):
-            text = messages[idx % message_count] if message_count else ""
-            image_group = [images[idx % image_count]] if image_count else []
+            if message_count:
+                text = messages[idx] if idx < message_count else messages[-1]
+            else:
+                text = ""
+            if image_count:
+                image = images[idx] if idx < image_count else images[-1]
+                image_group = [image]
+            else:
+                image_group = []
             groups.append((text, image_group))
         return groups
 

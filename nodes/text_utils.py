@@ -3,6 +3,10 @@ from comfy_api.latest import io
 
 
 def _normalize_list(value):
+    if isinstance(value, list) and len(value) == 1:
+        inner = value[0]
+        if isinstance(inner, (list, tuple)):
+            return inner
     return value if isinstance(value, list) else [value]
 
 
