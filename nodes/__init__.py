@@ -1,7 +1,13 @@
 from .text_utils import TextAdder, TextJoiner, TextReplacer, ShowText
 from .inference import Inference
 from .legacy_lms import LMStudioCaptioner
-from .utils import PrintText, ListItemSelector
+from .utils import (
+    PrintText,
+    ListItemSelector,
+    BatchCreator,
+    BatchCreatorLarge,
+    BatchCreatorExpanding,
+)
 from .structured_render import ParseAnnotationText, RenderAnnotations
 
 __all__ = [
@@ -13,6 +19,9 @@ __all__ = [
     "LMStudioCaptioner",
     "PrintText",
     "ListItemSelector",
+    "BatchCreator",
+    "BatchCreatorLarge",
+    "BatchCreatorExpanding",
     "ParseAnnotationText",
     "RenderAnnotations"
 ]
