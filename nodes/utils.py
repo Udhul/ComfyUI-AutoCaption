@@ -14,6 +14,16 @@ def _unwrap_single_list(value):
     return value
 
 
+def _unwrap_nested_batch(value):
+    if isinstance(value, list) and len(value) == 1:
+        inner = value[0]
+        if isinstance(inner, list):
+            return inner
+        if hasattr(inner, "shape") and len(inner.shape) == 4:
+            return inner
+    return value
+
+
 def _flatten_batch_inputs(*inputs):
     flattened = []
     for item in inputs:
@@ -130,7 +140,7 @@ class ListItemSelector(io.ComfyNode):
         real_index = index[0] if isinstance(index, list) else index
 
         if isinstance(input_data, list) and input_data:
-            candidate = _unwrap_single_list(input_data)
+            candidate = _unwrap_nested_batch(_unwrap_single_list(input_data))
             if isinstance(candidate, (list, tuple)):
                 work_list = candidate
                 try:
@@ -184,6 +194,7 @@ class BatchCreator(io.ComfyNode):
             outputs=[
                 any_type.Output(
                     "batch",
+                    is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],
@@ -229,6 +240,7 @@ class BatchCreatorLarge(io.ComfyNode):
             outputs=[
                 any_type.Output(
                     "batch",
+                    is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],
@@ -273,6 +285,7 @@ class BatchCreatorExpanding(io.ComfyNode):
             outputs=[
                 any_type.Output(
                     "batch",
+                    is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],

@@ -431,10 +431,15 @@ class LMStudioCaptioner(io.ComfyNode):
         if image is None:
             return []
         if isinstance(image, list):
-            images = []
-            for item in image:
-                images.extend(cls._normalize_images(item))
-            return images
+            if len(image) == 1 and isinstance(image[0], list):
+                image = image[0]
+            elif len(image) == 1 and hasattr(image[0], "shape") and len(image[0].shape) == 4:
+                image = image[0]
+            else:
+                images = []
+                for item in image:
+                    images.extend(cls._normalize_images(item))
+                return images
         if hasattr(image, "shape") and len(image.shape) == 4:
             return [image[i] for i in range(image.shape[0])]
         return [image]
@@ -444,6 +449,8 @@ class LMStudioCaptioner(io.ComfyNode):
         if message is None:
             return []
         if isinstance(message, (list, tuple)):
+            if len(message) == 1 and isinstance(message[0], list):
+                message = message[0]
             messages = []
             for item in message:
                 if item is None:
