@@ -485,8 +485,15 @@ class LMStudioCaptioner(io.ComfyNode):
         total = max(image_count, message_count, 1)
         groups = []
         for idx in range(total):
-            text = messages[idx % message_count] if message_count else ""
-            image_group = [images[idx % image_count]] if image_count else []
+            if message_count:
+                text = messages[idx] if idx < message_count else messages[-1]
+            else:
+                text = ""
+            if image_count:
+                image = images[idx] if idx < image_count else images[-1]
+                image_group = [image]
+            else:
+                image_group = []
             groups.append((text, image_group))
         return groups
 
