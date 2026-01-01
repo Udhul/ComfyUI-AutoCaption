@@ -228,7 +228,6 @@ class LMStudioCaptioner(io.ComfyNode):
             ],
             hidden=[io.Hidden.unique_id],
             not_idempotent=True,
-            is_input_list=True,
         )
 
     @staticmethod
