@@ -6,7 +6,6 @@ from comfy_api.latest import io
 logger = logging.getLogger(__name__)
 
 any_type = io.Custom("*")
-match_any_template = io.MatchType.Template("batch_input", allowed_types=io.AnyType)
 
 
 def _flatten_batch_inputs(*inputs):
@@ -151,22 +150,19 @@ class BatchCreator(io.ComfyNode):
                 "including image dimensions."
             ),
             inputs=[
-                io.MatchType.Input(
+                any_type.Input(
                     "input_1",
-                    match_any_template,
                     tooltip="First item to include in the batch.",
                 ),
-                io.MatchType.Input(
+                any_type.Input(
                     "input_2",
-                    match_any_template,
                     optional=True,
                     tooltip="Second item to include in the batch.",
                 ),
             ],
             outputs=[
-                io.MatchType.Output(
-                    match_any_template,
-                    id="batch",
+                any_type.Output(
+                    "batch",
                     is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
@@ -187,17 +183,15 @@ class BatchCreatorLarge(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         inputs = [
-            io.MatchType.Input(
+            any_type.Input(
                 "input_1",
-                match_any_template,
                 tooltip="First item to include in the batch.",
             )
         ]
         for index in range(2, 11):
             inputs.append(
-                io.MatchType.Input(
+                any_type.Input(
                     f"input_{index}",
-                    match_any_template,
                     optional=True,
                     tooltip=f"Item {index} to include in the batch.",
                 )
@@ -213,9 +207,8 @@ class BatchCreatorLarge(io.ComfyNode):
             ),
             inputs=inputs,
             outputs=[
-                io.MatchType.Output(
-                    match_any_template,
-                    id="batch",
+                any_type.Output(
+                    "batch",
                     is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
@@ -239,7 +232,7 @@ class BatchCreatorExpanding(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         autogrow_template = io.Autogrow.TemplatePrefix(
-            io.MatchType.Input("input", match_any_template),
+            any_type.Input("input"),
             prefix="input",
             min=1,
             max=50,
@@ -259,14 +252,12 @@ class BatchCreatorExpanding(io.ComfyNode):
                 ),
             ],
             outputs=[
-                io.MatchType.Output(
-                    match_any_template,
-                    id="batch",
+                any_type.Output(
+                    "batch",
                     is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],
-            is_input_list=True,
         )
 
     @classmethod
