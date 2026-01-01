@@ -3,6 +3,7 @@ import configparser
 import logging
 import os
 import threading
+import hashlib
 from contextlib import contextmanager
 from io import BytesIO
 from random import randint
@@ -238,7 +239,6 @@ class LMStudioCaptioner(io.ComfyNode):
                 io.String.Output("captions", is_output_list=True),
             ],
             hidden=[io.Hidden.unique_id],
-            not_idempotent=True,
             is_input_list=True,
         )
 
@@ -490,6 +490,42 @@ class LMStudioCaptioner(io.ComfyNode):
                 messages.extend(cls._normalize_messages(item))
             return messages
         return [str(message)]
+
+    @staticmethod
+    def _hash_value(digest, value) -> None:
+        if isinstance(value, (list, tuple)):
+            digest.update(f"list:{len(value)}".encode())
+            for item in value:
+                LMStudioCaptioner._hash_value(digest, item)
+            return
+        if isinstance(value, (bytes, bytearray)):
+            digest.update(value)
+            return
+        if hasattr(value, "detach") and hasattr(value, "cpu") and hasattr(value, "numpy"):
+            array = value.detach().cpu().numpy()
+            digest.update(str(array.shape).encode())
+            digest.update(str(array.dtype).encode())
+            digest.update(array.tobytes())
+            return
+        digest.update(str(value).encode())
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        digest = hashlib.sha256()
+        model_value = _coerce_scalar(kwargs.get("model_name"))
+        model_name, model_type = _extract_model_metadata(model_value)
+        cls._hash_value(digest, model_name)
+        cls._hash_value(digest, model_type)
+        cls._hash_value(digest, cls._normalize_messages(kwargs.get("message")))
+        cls._hash_value(digest, cls._normalize_images(kwargs.get("IMAGE")))
+        cls._hash_value(digest, _coerce_scalar(kwargs.get("temperature")))
+        cls._hash_value(digest, _coerce_scalar(kwargs.get("seed")))
+        cls._hash_value(digest, _coerce_scalar(kwargs.get("host")))
+        cls._hash_value(digest, _coerce_scalar(kwargs.get("port")))
+        cls._hash_value(digest, _coerce_scalar(kwargs.get("unload_model")))
+        cls._hash_value(digest, _coerce_scalar(kwargs.get("offload_models")))
+        cls._hash_value(digest, _coerce_scalar(kwargs.get("inference_mode")))
+        return digest.hexdigest()
 
     @classmethod
     def _build_request_groups(cls, images, messages, inference_mode: str):
