@@ -161,7 +161,7 @@ class ListItemSelector(io.ComfyNode):
                         real_index,
                         batch_size,
                     )
-                return io.NodeOutput(candidate[index])
+                return io.NodeOutput(candidate[index:index + 1])
             return io.NodeOutput(candidate)
 
         return io.NodeOutput(input_data)
