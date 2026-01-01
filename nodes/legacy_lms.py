@@ -241,7 +241,8 @@ class LMStudioCaptioner(io.ComfyNode):
         input_types=None,
         **kwargs,
     ):
-        model_name, model_type = _extract_model_metadata(model_name)
+        model_value = model_name[0] if isinstance(model_name, list) and model_name else model_name
+        model_name, model_type = _extract_model_metadata(model_value)
         host = (host or "").strip()
         image = IMAGE
         
@@ -291,7 +292,8 @@ class LMStudioCaptioner(io.ComfyNode):
     ) -> io.NodeOutput:
         save_config_settings(host, port)
 
-        model_name, model_type = _extract_model_metadata(model_name)
+        model_value = model_name[0] if isinstance(model_name, list) and model_name else model_name
+        model_name, model_type = _extract_model_metadata(model_value)
         if model_type == "llm" and IMAGE is not None:
             raise RuntimeError(
                 "Selected model does not support images. Remove image input or choose a VLM."
