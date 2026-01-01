@@ -1,6 +1,6 @@
 import { app } from "/scripts/app.js";
 
-const AUX_ID = "Udhul/ComfyUI-AutoCaption";
+const AUX_ID = "User/ComfyUI-AutoCaption";
 const AUX_ID_PATTERN = /^[^/]+\/[^/]+$/;
 
 const ensureAuxId = (properties) => {

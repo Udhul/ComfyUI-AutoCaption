@@ -331,6 +331,7 @@ class MyProjectTextAdder(io.ComfyNode):
 
     @classmethod
     def execute(cls, text, prefix, postfix) -> io.NodeOutput:
+        # text arrives as list when is_input_list=True
         values = text if isinstance(text, list) else [text]
         result = [f"{prefix}{item}{postfix}" for item in values]
         return io.NodeOutput(result)
