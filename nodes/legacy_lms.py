@@ -126,6 +126,14 @@ def _coerce_scalar(value):
     return value
 
 
+def _coerce_input_types(value):
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
 class LMStudioCaptioner(io.ComfyNode):
     """Captions images using (Vision) Language Models (VLM/LLM) via LM Studio."""
 
@@ -248,10 +256,12 @@ class LMStudioCaptioner(io.ComfyNode):
         input_types=None,
         **kwargs,
     ):
+        input_types = _coerce_input_types(input_types)
         model_value = _coerce_scalar(model_name)
         model_name, model_type = _extract_model_metadata(model_value)
         host_value = _coerce_scalar(host)
         host = (host_value or "").strip()
+        port = _coerce_scalar(port)
         image = IMAGE
         
         # Check if message is linked:
@@ -259,10 +269,12 @@ class LMStudioCaptioner(io.ComfyNode):
         # 2. OR message is None (implies it was not passed as a widget value)
         is_message_linked = (message is None)
         if not is_message_linked and input_types:
-            if isinstance(input_types, dict) and "message" in input_types:
-                is_message_linked = True
-            elif isinstance(input_types, list) and "message" in input_types:
-                is_message_linked = True
+            if isinstance(input_types, dict):
+                is_message_linked = "message" in input_types
+            elif isinstance(input_types, list):
+                is_message_linked = any(
+                    isinstance(entry, dict) and "message" in entry for entry in input_types
+                ) or ("message" in input_types)
 
         if not host:
             return "Host must be provided."
@@ -299,6 +311,7 @@ class LMStudioCaptioner(io.ComfyNode):
         IMAGE=None,
     ) -> io.NodeOutput:
         host = _coerce_scalar(host)
+        host = (host or "").strip()
         port = _coerce_scalar(port)
         temperature = _coerce_scalar(temperature)
         seed = _coerce_scalar(seed)
