@@ -7,6 +7,7 @@ from .cache_utils import hash_inputs
 logger = logging.getLogger(__name__)
 
 match_any_template = io.MatchType.Template("batch_input", allowed_types=io.AnyType) # For fixed size batch nodes
+selector_template = io.MatchType.Template("selector_input", allowed_types=io.AnyType)
 any_type = io.Custom("*") # For expanding batch node
 
 def _unwrap_single_list(value):
@@ -114,24 +115,34 @@ class ListItemSelector(io.ComfyNode):
             display_name="Select List/Batch Item by Index",
             category="autocaption/text & utils",
             description=(
-                "Extracts a single element from a list or batch based on the provided index. "
-                "Supports negative indexing and handles out-of-bounds errors by returning the last available item."
+                "Selects a single item from a list or batch by index. "
+                "Use alongside Show Text to decide which item to pass forward, or with any batch input. "
+                "Supports negative indexing and returns the last item if out of range."
             ),
             inputs=[
-                any_type.Input(
+                io.MatchType.Input(
                     "input_data",
-                    tooltip="The list or collection of items you want to pick from.",
+                    selector_template,
+                    tooltip=(
+                        "The list or batch to pick from. Works with text, images, or any other batch type."
+                    ),
                 ),
                 io.Int.Input(
                     "index",
                     default=0,
                     min=-1000000,
                     max=1000000,
-                    tooltip="The index to select. 0 is the first item, -1 is the last item.",
+                    tooltip=(
+                        "Index to select. 0 is first, -1 is last. "
+                        "Pair with Show Text to choose the item to pass on."
+                    ),
                 ),
             ],
             outputs=[
-                any_type.Output("selected_item"),
+                io.MatchType.Output(
+                    selector_template,
+                    id="selected_item",
+                ),
             ],
             is_input_list=True,
         )

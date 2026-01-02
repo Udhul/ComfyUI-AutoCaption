@@ -86,34 +86,25 @@ class ShowText(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="AutoCaptionShowText",
-            display_name="Show & Select Text",
+            display_name="Show Text",
             category="autocaption/text & utils",
-            description="Displays text inside the node with index selection.",
+            description=(
+                "Displays generated captions or any batch of text. Useful with captioning nodes "
+                "to review all outputs before selecting a specific item."
+            ),
             inputs=[
                 io.String.Input(
                     "text",
-                    tooltip="The input text or list of strings to be displayed and indexed.",
-                ),
-                io.Int.Input(
-                    "index",
-                    default=0,
-                    min=-100000000,
-                    max=100000000,
-                    tooltip=(
-                        "The index of the item. Positive numbers are clamped to the end. "
-                        "Negative numbers use reverse indexing (clamped to start if out of range)."
-                    ),
+                    tooltip="Text or list of strings to display (e.g., the output(s) from a captioning node).",
                 ),
             ],
-            outputs=[
-                io.String.Output("selected_text"),
-            ],
+            outputs=[],
             is_input_list=True,
-            is_output_node=True, # TODO We may want to remove index selection from this node later, so it is not causing repeated triggers in workflows without changes
+            is_output_node=True,
         )
 
     @classmethod
-    def execute(cls, text, index) -> io.NodeOutput:
+    def execute(cls, text) -> io.NodeOutput:
         text_items = []
         for item in _normalize_list(text):
             if isinstance(item, list):
@@ -121,23 +112,11 @@ class ShowText(io.ComfyNode):
             else:
                 text_items.append(item)
 
-        idx_value = index[0] if isinstance(index, list) else index
-        selected_text = ""
-        if text_items:
-            if idx_value >= 0:
-                clamped_idx = min(idx_value, len(text_items) - 1)
-                selected_text = text_items[clamped_idx]
-            else:
-                if idx_value < -len(text_items):
-                    selected_text = text_items[0]
-                else:
-                    selected_text = text_items[idx_value]
-
-        return io.NodeOutput(selected_text, ui={"text": text_items})
+        return io.NodeOutput(ui={"text": text_items})
 
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("text"), kwargs.get("index"))
+        return hash_inputs(kwargs.get("text"))
 
 
 class TextJoiner(io.ComfyNode):
