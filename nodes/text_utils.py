@@ -88,11 +88,14 @@ class ShowText(io.ComfyNode):
             node_id="AutoCaptionShowText",
             display_name="Show Text",
             category="autocaption/text & utils",
-            description="Displays text inside the node.",
+            description=(
+                "Displays generated captions or any batch of text. Useful with captioning nodes "
+                "to review all outputs before selecting a specific item."
+            ),
             inputs=[
                 io.String.Input(
                     "text",
-                    tooltip="The input text or list of strings to be displayed.",
+                    tooltip="Text or list of strings to display (e.g., all captions from a captioning node).",
                 ),
             ],
             outputs=[],
