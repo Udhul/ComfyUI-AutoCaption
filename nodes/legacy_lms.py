@@ -5,7 +5,7 @@ import os
 import threading
 from contextlib import contextmanager
 from io import BytesIO
-from random import randint
+import re
 import atexit
 
 import numpy as np
@@ -372,20 +372,35 @@ class LMStudioCaptioner(io.ComfyNode):
                             "seed": seed,
                             "keepModelInMemory": keep_model_in_ram
                         }
+
                         response = cls._post_with_interrupt(
                             f"{base_url}/chat/completions",
                             payload,
                         )
+
                         if response is None:
                             logger.info("LMS: Processing interrupted by user.")
                             raise model_management.InterruptProcessingException()
+
                         response.raise_for_status()
                         data = response.json()
-                        content = (
-                            data.get("choices", [{}])[0]
-                            .get("message", {})
-                            .get("content")
-                        )
+
+                        # Safely navigate to the message object
+                        message = data.get("choices", [{}])[0].get("message", {})
+
+                        # Prefer native 'reasoning_content' separation (enabled in LM Studio settings)
+                        if "reasoning_content" in message:
+                            content = message.get("content", "")
+                            print("-------FOUND REASONING CONTENT")
+                        else:
+                            # Fallback for models that bake <think> tags into the main content
+                            raw_content = message.get("content", "")
+                            if raw_content and "<think>" in raw_content:
+                                # Greedy regex: Matches from start up to and including the LAST </think> tag followed by optional whitespace/newlines
+                                content = re.sub(r'^.*</think>\s*', '', raw_content, flags=re.DOTALL).strip()
+                            else:
+                                content = raw_content
+
                         if model_management.processing_interrupted():
                             logger.info("LMS: Processing interrupted by user.")
                             raise model_management.InterruptProcessingException()
