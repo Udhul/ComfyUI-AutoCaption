@@ -109,6 +109,7 @@ class ShowText(io.ComfyNode):
                 io.String.Output("selected_text"),
             ],
             is_input_list=True,
+            is_output_node=True, # TODO We may want to remove index selection from this node later, so it is not causing repeated triggers in workflows without changes
         )
 
     @classmethod
