@@ -109,7 +109,6 @@ class ShowText(io.ComfyNode):
                 io.String.Output("selected_text"),
             ],
             is_input_list=True,
-            is_output_node=True,
         )
 
     @classmethod
