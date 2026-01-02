@@ -7,6 +7,7 @@ from .cache_utils import hash_inputs
 logger = logging.getLogger(__name__)
 
 match_any_template = io.MatchType.Template("batch_input", allowed_types=io.AnyType) # For fixed size batch nodes
+selector_template = io.MatchType.Template("selector_input", allowed_types=io.AnyType)
 any_type = io.Custom("*") # For expanding batch node
 
 def _unwrap_single_list(value):
@@ -118,8 +119,9 @@ class ListItemSelector(io.ComfyNode):
                 "Supports negative indexing and handles out-of-bounds errors by returning the last available item."
             ),
             inputs=[
-                any_type.Input(
+                io.MatchType.Input(
                     "input_data",
+                    selector_template,
                     tooltip="The list or collection of items you want to pick from.",
                 ),
                 io.Int.Input(
@@ -131,7 +133,10 @@ class ListItemSelector(io.ComfyNode):
                 ),
             ],
             outputs=[
-                any_type.Output("selected_item"),
+                io.MatchType.Output(
+                    selector_template,
+                    id="selected_item",
+                ),
             ],
             is_input_list=True,
         )
