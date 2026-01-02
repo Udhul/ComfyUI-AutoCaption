@@ -15,6 +15,7 @@ import comfy.utils as comfy_utils
 import requests
 
 from comfy_api.latest import io
+from .cache_utils import hash_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +239,6 @@ class LMStudioCaptioner(io.ComfyNode):
                 io.String.Output("captions", is_output_list=True),
             ],
             hidden=[io.Hidden.unique_id],
-            not_idempotent=True,
             is_input_list=True,
         )
 
@@ -490,6 +490,24 @@ class LMStudioCaptioner(io.ComfyNode):
                 messages.extend(cls._normalize_messages(item))
             return messages
         return [str(message)]
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        model_value = _coerce_scalar(kwargs.get("model_name"))
+        model_name, model_type = _extract_model_metadata(model_value)
+        return hash_inputs(
+            model_name,
+            model_type,
+            cls._normalize_messages(kwargs.get("message")),
+            cls._normalize_images(kwargs.get("IMAGE")),
+            _coerce_scalar(kwargs.get("temperature")),
+            _coerce_scalar(kwargs.get("seed")),
+            _coerce_scalar(kwargs.get("host")),
+            _coerce_scalar(kwargs.get("port")),
+            _coerce_scalar(kwargs.get("unload_model")),
+            _coerce_scalar(kwargs.get("offload_models")),
+            _coerce_scalar(kwargs.get("inference_mode")),
+        )
 
     @classmethod
     def _build_request_groups(cls, images, messages, inference_mode: str):

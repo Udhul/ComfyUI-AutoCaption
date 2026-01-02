@@ -1,5 +1,5 @@
-import hashlib
 from comfy_api.latest import io
+from .cache_utils import hash_inputs
 
 
 def _normalize_list(value):
@@ -9,12 +9,6 @@ def _normalize_list(value):
             return inner
     return value if isinstance(value, list) else [value]
 
-
-def _hash_inputs(*values) -> str:
-    digest = hashlib.md5()
-    for value in values:
-        digest.update(str(value).encode())
-    return digest.hexdigest()
 
 
 class TextAdder(io.ComfyNode):
@@ -48,7 +42,7 @@ class TextAdder(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
-        return _hash_inputs(kwargs.get("text"), kwargs.get("prefix"), kwargs.get("postfix"))
+        return hash_inputs(kwargs.get("text"), kwargs.get("prefix"), kwargs.get("postfix"))
 
 
 class TextReplacer(io.ComfyNode):
@@ -82,7 +76,7 @@ class TextReplacer(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
-        return _hash_inputs(kwargs.get("text"), kwargs.get("find"), kwargs.get("replace"))
+        return hash_inputs(kwargs.get("text"), kwargs.get("find"), kwargs.get("replace"))
 
 
 class ShowText(io.ComfyNode):
@@ -115,7 +109,7 @@ class ShowText(io.ComfyNode):
                 io.String.Output("selected_text"),
             ],
             is_input_list=True,
-            is_output_node=True,
+            is_output_node=True, # TODO We may want to remove index selection from this node later, so it is not causing repeated triggers in workflows without changes
         )
 
     @classmethod
@@ -143,7 +137,7 @@ class ShowText(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
-        return _hash_inputs(kwargs.get("text"), kwargs.get("index"))
+        return hash_inputs(kwargs.get("text"), kwargs.get("index"))
 
 
 class TextJoiner(io.ComfyNode):
@@ -185,4 +179,4 @@ class TextJoiner(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
-        return _hash_inputs(kwargs.get("texts"), kwargs.get("separator"))
+        return hash_inputs(kwargs.get("texts"), kwargs.get("separator"))

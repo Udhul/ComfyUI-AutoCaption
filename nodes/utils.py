@@ -2,6 +2,7 @@ import json
 import logging
 
 from comfy_api.latest import io
+from .cache_utils import hash_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +167,10 @@ class ListItemSelector(io.ComfyNode):
 
         return io.NodeOutput(input_data)
 
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return hash_inputs(kwargs.get("input_data"), kwargs.get("index"))
+
 
 class BatchCreator(io.ComfyNode):
     """Batches two inputs into a single list without resizing or cropping."""
@@ -209,6 +214,10 @@ class BatchCreator(io.ComfyNode):
         items = _flatten_batch_inputs(input_1, input_2)
         _ensure_uniform_type(items, "Batch Creator (2)")
         return io.NodeOutput(items)
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return hash_inputs(kwargs.get("input_1"), kwargs.get("input_2"))
 
 
 class BatchCreatorLarge(io.ComfyNode):
@@ -262,6 +271,13 @@ class BatchCreatorLarge(io.ComfyNode):
         _ensure_uniform_type(items, "Batch Creator (10)")
         return io.NodeOutput(items)
 
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        ordered_inputs = [kwargs.get("input_1")]
+        for index in range(2, 11):
+            ordered_inputs.append(kwargs.get(f"input_{index}"))
+        return hash_inputs(ordered_inputs)
+
 
 class BatchCreatorExpanding(io.ComfyNode):
     """Batches a dynamic number of inputs into a single list without resizing or cropping."""
@@ -299,6 +315,11 @@ class BatchCreatorExpanding(io.ComfyNode):
 
     @classmethod
     def execute(cls, inputs: io.Autogrow.Type) -> io.NodeOutput:
-        items = _flatten_batch_inputs(*list(inputs.values()))
+        ordered_inputs = [inputs[key] for key in sorted(inputs.keys())]
+        items = _flatten_batch_inputs(*ordered_inputs)
         _ensure_uniform_type(items, "Batch Creator (Expanding)")
         return io.NodeOutput(items)
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs) -> str:
+        return hash_inputs(kwargs.get("inputs"))
