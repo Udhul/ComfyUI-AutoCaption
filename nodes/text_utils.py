@@ -95,7 +95,7 @@ class ShowText(io.ComfyNode):
             inputs=[
                 io.String.Input(
                     "text",
-                    tooltip="Text or list of strings to display (e.g., all captions from a captioning node).",
+                    tooltip="Text or list of strings to display (e.g., the output(s) from a captioning node).",
                 ),
             ],
             outputs=[],
