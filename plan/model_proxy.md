@@ -12,6 +12,7 @@ The `ModelProxy` class will encapsulate model state and configuration to support
 - **Resource Management**: Handle VRAM/VRAM unloading with explicit control from inference nodes
 - **Backend Abstraction**: Prepare architecture for multiple backend support (LM Studio, OpenAI API protocol standard)
 - **ComfyUI Integration**: Work seamlessly with ComfyUI's node execution model
+- **Capability Signaling**: Clearly expose backend features for UI and node behavior
 
 ### Design Principles:
 - **Modularity**: Minimal coupling between components
@@ -40,6 +41,29 @@ The `ModelProxy` class will serve as a central abstraction layer that manages mo
 - Configuration parameter storage including backend-specific settings
 - Loading and unloading state tracking for memory management
 - Resource lifecycle control with distinction between RAM retention and VRAM cleanup
+- Explicit local/remote backend handling for connection lifecycle and caching behavior
+
+### 3.1.1 Capability Matrix (Per Backend)
+Backends should advertise a minimal set of capabilities so loader/inference nodes can adapt behavior or UI defaults:
+
+| Capability | Description | Notes |
+| --- | --- | --- |
+| `supports_offload` | Backend can unload/reload model resources on demand | Typically true for local backends with VRAM management hooks |
+| `supports_keep_in_memory` | Backend can keep a model resident in RAM after VRAM offload | Local backends that separate RAM/VRAM can enable this |
+| `supports_sessions` | Backend supports per-session conversational state | Enables session ID inputs/outputs in inference node |
+
+The `ModelProxy` should expose these capabilities in a simple dictionary (or structured fields) so the UI can disable incompatible toggles and the inference node can skip unsupported behaviors.
+
+### 3.1.2 Local vs Remote Backend Handling
+Backends should be explicitly categorized to avoid ambiguous behavior:
+- **Local backends** (LM Studio SDK, local runtime):
+  - Use `load_model()` to allocate RAM/VRAM.
+  - Honor `keepModelInMemory` for RAM retention.
+  - Allow VRAM offload via inference node `unload_after_execution`.
+- **Remote backends** (OpenAI-compatible HTTP APIs or hosted services):
+  - `load_model()` is a lightweight connection or metadata fetch.
+  - No VRAM/CPU memory control is available; offload flags should be ignored or disabled.
+  - `keepModelInMemory` is treated as a no-op, but retained in config for parity.
 
 ### 3.2 Class Interface: ModelBackendInterface
 
