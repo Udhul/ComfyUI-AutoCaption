@@ -198,6 +198,9 @@ def execute(cls, text: str) -> io.NodeOutput:
 `io.NodeOutput` accepts:
 - `*args` for output values
 - `ui=...` for UI payloads
+
+---
+
 - `expand=...` for node expansion (GraphBuilder)
 - `block_execution=...` to block downstream execution
 
