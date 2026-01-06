@@ -65,6 +65,11 @@ Backends should be explicitly categorized to avoid ambiguous behavior:
   - No VRAM/CPU memory control is available; offload flags should be ignored or disabled.
   - `keepModelInMemory` is treated as a no-op, but retained in config for parity.
 
+These categories map cleanly onto **SDK-based** vs **API-based** backends:
+- **SDK-based (local/system-context)**: richer controls and direct resource management.
+- **API-based (standardized HTTP)**: limited to the API contract, even when pointing at local servers.
+  - Prefer supporting common standards in a single API loader (e.g., OpenAI-compatible REST, Ollama).
+
 ### 3.2 Class Interface: ModelBackendInterface
 
 The abstract `ModelBackendInterface` will define the contract that all backend implementations must follow, ensuring consistency across different LLM/VL services while maintaining ComfyUI compatibility.

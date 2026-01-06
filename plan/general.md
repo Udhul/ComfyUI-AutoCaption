@@ -95,6 +95,11 @@ For this project, the LLM/VL workflow is intentionally split into a **loader nod
 - Responsible for resolving configuration and creating/loading the model.
 - Outputs a `ModelProxy` object, which encapsulates backend selection, model identity, and configuration.
 - Executes once per input change, caching the `ModelProxy` for reuse by downstream nodes.
+#### Loader Types
+- **SDK-based loaders**: Use backend-specific SDKs for programmatic access (full system context, richer controls).
+- **API-based loaders**: Use standardized HTTP APIs only (limited to what the API exposes).
+  - Target the most common API standards in a single node where possible (e.g., OpenAI-compatible REST, Ollama).
+  - API loaders can still point at local deployments, but are constrained to the API contract.
 
 ### Inference Node
 - Consumes the `ModelProxy` output from the loader.
