@@ -80,7 +80,11 @@ class TextReplacer(io.ComfyNode):
 
 
 class ShowText(io.ComfyNode):
-    """Displays text inside the node. Formats lists with indices and visual separators in the UI."""
+    """
+    Displays text inside the node. 
+    Formats lists with indices and visual separators in the UI. 
+    Persists state and handles resizing intelligently.
+    """
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -98,20 +102,22 @@ class ShowText(io.ComfyNode):
                     tooltip="Text or list of strings to display (e.g., the output(s) from a captioning node).",
                 ),
             ],
-            outputs=[],
+            outputs=[], # No logical outputs, purely visual
             is_input_list=True,
             is_output_node=True,
         )
 
     @classmethod
     def execute(cls, text) -> io.NodeOutput:
+        # Normalize input into a flat list of strings
         text_items = []
         for item in _normalize_list(text):
             if isinstance(item, list):
                 text_items.extend(item)
             else:
-                text_items.append(item)
+                text_items.append(str(item))
 
+        # Send to UI
         return io.NodeOutput(ui={"text": text_items})
 
     @classmethod
