@@ -87,6 +87,29 @@ NODE_CLASS_MAPPINGS = {
 - `autocaption/debug` - Debugging and utility tools
 - `autocaption` - Main nodes
 
+## Node Design Split (Loader + Inference)
+
+For this project, the LLM/VL workflow is intentionally split into a **loader node** and an **inference node** to match ComfyUI execution semantics and resource control.
+
+### Loader Node
+- Responsible for resolving configuration and creating/loading the model.
+- Outputs a `ModelProxy` object, which encapsulates backend selection, model identity, and configuration.
+- Executes once per input change, caching the `ModelProxy` for reuse by downstream nodes.
+
+### Inference Node
+- Consumes the `ModelProxy` output from the loader.
+- Executes per workflow run or per batch item as ComfyUI schedules it.
+- Hosts the **offload toggles** and explicit unload behavior (e.g., `unload_after_execution`).
+
+### Node I/O Contract
+- **Loader output**: `ModelProxy`
+- **Inference input**: `ModelProxy`
+
+This split ensures that model initialization is isolated to the loader while runtime behaviors (sessions, prompt execution, and VRAM offloading) remain on the inference node.
+
+### Backward Compatibility Note
+The legacy LMS node in `nodes/legacy_lms.py` remains unchanged and continues to operate as-is.
+
 ## Code Structure Details
 
 ### TextAdder Node Example:
