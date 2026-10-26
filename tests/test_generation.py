@@ -15,6 +15,7 @@ from autocaption.nodes.model import ModelLoader, UnloadModel
 from autocaption.nodes.parameters import GenerationSettings
 from autocaption.nodes.logic import TextCondition
 from comfy import model_management
+from comfy_execution.graph_utils import ExecutionBlocker
 
 
 @pytest.fixture
@@ -230,8 +231,125 @@ def test_text_condition_output_is_standard_boolean():
 
 async def test_empty_dataset_page_does_not_generate_text_or_touch_models(backend):
     result = await Inference.execute(handle(), ["caption this"], image=[])
-    assert result.result == ([], [], [])
+    assert all(len(output) == 1 and isinstance(output[0], ExecutionBlocker) and output[0].message is None for output in result.result)
     assert backend.events == []
     result = await Inference.execute(handle(), [], image=[torch.zeros(1, 2, 2, 3)])
-    assert result.result == ([], [], [])
+    assert all(len(output) == 1 and isinstance(output[0], ExecutionBlocker) and output[0].message is None for output in result.result)
     assert backend.events == []
+
+
+async def test_prompt_controls_repeat_last_without_mutating_shared_connection(backend):
+    output = await Inference.execute(
+        handle(), ["cat", "dog", "bird"], system_prompt=["first system", "second system"],
+        prompt_template=["A:{prompt}", "B:{prompt}"],
+        parameters=['{"top_p":0.2}', '{"top_p":0.8}'], temperature=[0.1, 0.9], seed=[1, 2, 3],
+    )
+    calls = [event for event in backend.events if isinstance(event, tuple) and event[0] == "generate"]
+    assert output.result[0] == ["caption: A:cat", "caption: B:dog", "caption: B:bird"]
+    assert [event[3] for event in calls] == ["first system", "second system", "second system"]
+    assert [event[-1] for event in calls] == [
+        {"top_p": 0.2, "temperature": 0.1, "seed": 1},
+        {"top_p": 0.8, "temperature": 0.9, "seed": 2},
+        {"top_p": 0.8, "temperature": 0.9, "seed": 3},
+    ]
+    assert backend.events.count("load") == 1
+
+
+async def test_per_batch_preserves_reference_groups_and_prompt_variations(backend):
+    groups = [torch.zeros(2, 4, 5, 3), torch.ones(3, 2, 2, 3)]
+    output = await Inference.execute(handle(), ["compare first", "compare second"], image=groups,
+                                     inference_mode="per_batch", unload_after_execution=True)
+    calls = [event for event in backend.events if isinstance(event, tuple) and event[0] == "generate"]
+    assert output.result[0] == ["caption: compare first", "caption: compare second"]
+    assert [len(event[4]) for event in calls] == [2, 3]
+    assert backend.events[-1] == ("unload", "instance")
+    backend.events.clear()
+    await Inference.execute(handle(), ["first variation", "second variation"], image=groups[0], inference_mode="per_batch")
+    assert [len(event[4]) for event in backend.events if isinstance(event, tuple)] == [2, 2]
+
+
+async def test_parameter_batch_produces_variations_with_one_prompt(backend):
+    output = await Inference.execute(handle(), "subject", seed=[1, 2, 3])
+    assert len(output.result[0]) == 3
+    assert [event[-1]["seed"] for event in backend.events if isinstance(event, tuple)] == [1, 2, 3]
+
+
+async def test_grouped_rejects_ambiguous_control_lists_before_loading(backend):
+    with pytest.raises(ValueError, match="one request"):
+        await Inference.execute(handle(), ["cat", "dog"], inference_mode="grouped", seed=[1, 2])
+    assert backend.events == []
+
+
+async def test_empty_reference_group_preserves_error_alignment(backend):
+    output = await Inference.execute(handle(), ["a", "b"],
+                                     image=[torch.zeros(0, 2, 2, 3), torch.zeros(1, 2, 2, 3)],
+                                     inference_mode="per_batch", on_error="continue")
+    assert output.result[0] == ["", "caption: b"]
+    assert not json.loads(output.result[2][0])["ok"]
+    assert len([event for event in backend.events if isinstance(event, tuple)]) == 1
+
+
+async def test_fallback_text_does_not_expand_successful_request_count(backend):
+    result = await Inference.execute(handle(), "one request", fallback_text=["a", "b", "c"])
+    assert result.result[0] == ["caption: one request"]
+    assert len([event for event in backend.events if isinstance(event, tuple)]) == 1
+
+
+async def test_interruption_is_checked_between_reference_images(backend, monkeypatch):
+    from autocaption.nodes import inference
+    encoded = []
+    interrupted = False
+
+    def check():
+        if interrupted:
+            raise model_management.InterruptProcessingException()
+
+    def encode(image):
+        nonlocal interrupted
+        encoded.append(image)
+        interrupted = True
+        return "data:image/png;base64,AA=="
+
+    monkeypatch.setattr(model_management, "throw_exception_if_processing_interrupted", check)
+    monkeypatch.setattr(inference, "image_data_url", encode)
+    with pytest.raises(model_management.InterruptProcessingException):
+        await Inference.execute(handle(), "compare", image=torch.zeros(3, 2, 2, 3),
+                                inference_mode="grouped", unload_after_execution=True)
+    assert len(encoded) == 1
+    assert not any(isinstance(event, tuple) and event[0] == "generate" for event in backend.events)
+    assert backend.events[-1] == ("unload", "instance")
+
+
+@pytest.mark.parametrize("operation", ["load", "generate"])
+async def test_interrupt_during_provider_work_skips_unload(backend, monkeypatch, operation):
+    started, closed = asyncio.Event(), asyncio.Event()
+    interrupted = False
+
+    def check():
+        if interrupted:
+            raise model_management.InterruptProcessingException()
+
+    async def pending(self, *args):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(model_management, "throw_exception_if_processing_interrupted", check)
+    monkeypatch.setattr(backend, operation, pending)
+    task = asyncio.create_task(Inference.execute(handle(), "caption", unload_after_execution=True))
+    await started.wait()
+    interrupted = True
+    with pytest.raises(model_management.InterruptProcessingException):
+        await task
+    assert closed.is_set()
+    assert not any(isinstance(event, tuple) and event[0] == "unload" for event in backend.events)
+
+
+async def test_manual_unload_ignores_malformed_optional_instance_metadata(backend):
+    backend.models = [ModelInfo("other", metadata={"loaded_instances": None}),
+                      ModelInfo("test", metadata={"loaded_instances": [None, {"id": 7}, {"id": "instance"}]})]
+    result = await UnloadModel.execute([handle()], ["caption"])
+    assert "Unloaded" in result.result[1]
+    assert backend.events == [("unload", "instance")]

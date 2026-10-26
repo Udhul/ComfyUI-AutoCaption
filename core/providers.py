@@ -74,6 +74,8 @@ class ModelConfig:
             raise ValueError("Lifecycle must be server_default or managed.")
         if not isinstance(self.load_options, dict):
             raise ValueError("Load options must be a JSON object.")
+        if not isinstance(self.api_key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}|", self.api_key_env):
+            raise ValueError("API key setting must name an environment variable, not contain a secret.")
         object.__setattr__(self, "base_url", normalize_base_url(self.provider, self.base_url))
         object.__setattr__(self, "model", self.model.strip())
         object.__setattr__(self, "load_options", dict(self.load_options))
@@ -112,6 +114,15 @@ class ProviderError(RuntimeError):
 def _items(value) -> list[dict]:
     """Ignore unknown/malformed output blocks without treating them as final text."""
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _mapping(value) -> dict:
+    """Missing or malformed optional metadata means capability is unknown."""
+    return value if isinstance(value, dict) else {}
+
+
+def _capability(value) -> bool | None:
+    return value if isinstance(value, bool) else None
 
 
 def _text_blocks(value, block_type: str, field_name: str) -> str:
@@ -201,6 +212,8 @@ class Provider:
         env = self.config.api_key_env or DEFAULT_KEY_ENVS[self.provider]
         key = os.environ.get(env, "")
         headers = {"Content-Type": "application/json"}
+        if "\n" in key or "\r" in key:
+            raise ProviderError(f"The credential in {env} contains a newline. Correct the server environment variable.")
         if key:
             headers["Authorization"] = f"Bearer {key}"
         elif self.provider in {"openai", "anthropic"}:
@@ -211,7 +224,8 @@ class Provider:
 
     def _error(self, status: int, data: Any) -> ProviderError:
         error = data.get("error", data) if isinstance(data, dict) else {}
-        detail = error.get("message", "") if isinstance(error, dict) else str(error)
+        detail = error.get("message", "") if isinstance(error, dict) else error
+        detail = detail if isinstance(detail, str) else ""
         key = os.environ.get(self.config.api_key_env or DEFAULT_KEY_ENVS[self.provider], "")
         if key:
             detail = detail.replace(key, "[redacted]")
@@ -255,13 +269,15 @@ class Provider:
         """List available models without loading them or generating tokens."""
         if self.provider == "lmstudio":
             data = await self._request("GET", "/api/v1/models")
-            models = [ModelInfo(item["key"], item.get("display_name", item["key"]),
-                                item.get("capabilities", {}).get("vision"), item)
-                      for item in _items(data.get("models")) if item.get("key") and item.get("type") == "llm"]
+            models = [ModelInfo(item["key"], item.get("display_name") or item["key"],
+                                _capability(_mapping(item.get("capabilities")).get("vision")), item)
+                      for item in _items(data.get("models"))
+                      if isinstance(item.get("key"), str) and item["key"] and item.get("type") == "llm"]
         elif self.provider == "ollama":
             data = await self._request("GET", "/api/tags")
-            models = [ModelInfo(item.get("model", item.get("name")), item.get("name", ""), metadata=item)
-                      for item in _items(data.get("models")) if item.get("model") or item.get("name")]
+            models = [ModelInfo(item.get("model") or item.get("name"), item.get("name", ""), metadata=item)
+                      for item in _items(data.get("models"))
+                      if isinstance(item.get("model") or item.get("name"), str) and (item.get("model") or item.get("name"))]
         else:
             models = []
             path = "/models"
@@ -269,20 +285,20 @@ class Provider:
             while True:
                 data = await self._request("GET", path)
                 for item in _items(data.get("data")):
-                    if not item.get("id") or item.get("lifecycle") == "retired":
+                    if not isinstance(item.get("id"), str) or not item["id"] or item.get("lifecycle") == "retired":
                         continue
-                    caps = item.get("capabilities") or {}
-                    models.append(ModelInfo(item["id"], item.get("display_name", item["id"]),
-                                            caps.get("image_input", {}).get("supported"), item))
+                    caps = _mapping(item.get("capabilities"))
+                    vision = _capability(_mapping(caps.get("image_input")).get("supported"))
+                    models.append(ModelInfo(item["id"], item.get("display_name") or item["id"], vision, item))
                 if self.provider != "anthropic" or not data.get("has_more"):
                     break
                 cursor = data.get("last_id")
-                if not cursor or cursor in seen_cursors:
+                if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                     raise ProviderError("Anthropic returned invalid model pagination.")
                 seen_cursors.add(cursor)
                 from urllib.parse import quote
                 path = "/models?after_id=" + quote(cursor, safe="")
-        self._models.update({item.id: item for item in models})
+        self._models = {item.id: item for item in models}
         return models
 
     async def model_info(self) -> ModelInfo:
@@ -299,9 +315,12 @@ class Provider:
             return self._models[self.config.model]
         if self.provider == "lmstudio":
             for info in self._models.values():
-                if any(item.get("id") == self.config.model for item in info.metadata.get("loaded_instances", [])):
+                if any(item.get("id") == self.config.model for item in _items(info.metadata.get("loaded_instances"))):
+                    self._models[self.config.model] = info
                     return info
-        return ModelInfo(self.config.model, self.config.model)
+        info = ModelInfo(self.config.model, self.config.model)
+        self._models[self.config.model] = info
+        return info
 
     async def load(self) -> str:
         """Explicitly load a local-service model; hosted APIs need no loading."""
@@ -312,19 +331,20 @@ class Provider:
             if unknown:
                 raise ValueError(f"Unsupported LM Studio load options: {', '.join(sorted(unknown))}.")
             for info in await self.list_models():
-                instances = info.metadata.get("loaded_instances", [])
+                instances = [item for item in _items(info.metadata.get("loaded_instances"))
+                             if isinstance(item.get("id"), str) and item["id"]]
                 if info.id != self.config.model and not any(item.get("id") == self.config.model for item in instances):
                     continue
                 for instance in instances:
                     if info.id != self.config.model and instance.get("id") != self.config.model:
                         continue
-                    if all(instance.get("config", {}).get(key) == value for key, value in options.items()):
+                    if all(_mapping(instance.get("config")).get(key) == value for key, value in options.items()):
                         self.last_model_id = instance["id"]
                         return instance["id"]
                 if info.id != self.config.model:
                     raise ValueError("The selected LM Studio instance has different load settings. Select the model key to load a new configuration.")
             data = await self._request("POST", "/api/v1/models/load", {"model": self.config.model, **options})
-            if not data.get("instance_id"):
+            if not isinstance(data.get("instance_id"), str) or not data["instance_id"]:
                 raise ProviderError("LM Studio load response omitted instance_id.")
             self.last_model_id = data["instance_id"]
             return data["instance_id"]
@@ -349,12 +369,13 @@ class Provider:
             try:
                 info = await self.model_info()
             except ProviderError:
+                info = ModelInfo(self.config.model, self.config.model)
+                self._models[self.config.model] = info
                 notices.append("Model metadata is unavailable; provider defaults remain in effect for unspecified controls.")
         if info and info.vision is False and images:
             raise ProviderError("The selected model does not support images. Select a vision model or remove the image input.")
-        caps = info.metadata.get("capabilities") if info else None
-        if caps is None:
-            caps = {}
+        raw_caps = info.metadata.get("capabilities") if info else None
+        caps = _mapping(raw_caps)
         reasoning = params.get("reasoning", "default")
         if self.provider == "anthropic" and "thinking_budget" in params and reasoning == "default":
             reasoning = "on"
@@ -364,15 +385,18 @@ class Provider:
         schema = params.get("json_schema")
         thinking = ""
         wire_provider = self.provider
+        if "thinking_budget" in params and self.provider != "anthropic":
+            notices.append("Ignored thinking_budget: this control is specific to Anthropic; use reasoning or provider-specific advanced settings.")
+        compatible_controls = {"seed", "response_format", "stop"}.intersection(advanced)
         if self.provider == "lmstudio" and (schema is not None or "seed" in sampling
-                                             or "seed" in advanced or "response_format" in advanced):
+                                             or "stop" in params or compatible_controls):
             wire_provider = "openai_compatible"
             # Chat Completions does not report the native instance ID. Acquire it
             # first so load configuration and exact unload remain available.
             if not self.last_model_id or model_id != self.last_model_id:
                 model_id = await self.load()
             if reasoning != "default":
-                notices.append("LM Studio uses Chat Completions for seed/JSON Schema; its documented API does not expose reasoning controls, so the model default is used.")
+                notices.append("LM Studio Chat Completions does not document reasoning controls; the model default is used.")
                 reasoning = "default"
 
         def omit(keys, reason):
@@ -416,7 +440,7 @@ class Provider:
             if system_prompt:
                 body["system"] = system_prompt
             if reasoning != "default":
-                types = caps.get("thinking", {}).get("types", {})
+                types = _mapping(_mapping(caps.get("thinking")).get("types"))
                 if reasoning in {"off", "none"}:
                     body["thinking"] = {"type": "disabled"}
                 elif params.get("thinking_budget"):
@@ -427,13 +451,13 @@ class Provider:
                 else:
                     body["thinking"] = {"type": "adaptive"}
                     if reasoning not in {"on", "adaptive"}:
-                        effort = caps.get("effort", {})
-                        if effort.get(reasoning, {}).get("supported") is False:
+                        effort = _mapping(caps.get("effort"))
+                        if _mapping(effort.get(reasoning)).get("supported") is False:
                             notices.append(f"Ignored reasoning effort {reasoning}: the model does not support it.")
                         else:
                             body["output_config"] = {"effort": reasoning}
                 selected = body["thinking"]["type"]
-                if types.get(selected, {}).get("supported") is False:
+                if _mapping(types.get(selected)).get("supported") is False:
                     body.pop("thinking")
                     body.pop("output_config", None)
                     notices.append(f"Ignored thinking mode {selected}: the model does not support it.")
@@ -454,13 +478,12 @@ class Provider:
                 body["max_output_tokens"] = tokens
             if reasoning != "default":
                 selected = "off" if reasoning == "none" else reasoning
-                allowed = caps.get("reasoning", {}).get("allowed_options")
-                if (info and info.metadata and not caps.get("reasoning")) or selected not in (allowed or ["off", "on", "low", "medium", "high"]):
+                allowed = _mapping(caps.get("reasoning")).get("allowed_options")
+                allowed = allowed if isinstance(allowed, list) else ["off", "on", "low", "medium", "high"]
+                if (isinstance(raw_caps, dict) and "reasoning" not in raw_caps) or selected not in allowed:
                     notices.append(f"Ignored reasoning {reasoning}: it is not supported by this LM Studio model.")
                 else:
                     body["reasoning"] = selected
-            if "stop" in params:
-                notices.append("Ignored stop: LM Studio native chat does not document stop sequences.")
             path = "/api/v1/chat"
         else:
             messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
@@ -476,9 +499,9 @@ class Provider:
                     body["options"]["stop"] = [params["stop"]] if isinstance(params["stop"], str) else params["stop"]
                 if reasoning != "default":
                     selected = {"on": True, "off": False, "none": False}.get(reasoning, reasoning)
-                    allowed = info.metadata.get("thinking", {}).get("values") if info else None
-                    lacks_thinking = isinstance(caps, list) and "thinking" not in caps
-                    if lacks_thinking or (allowed is not None and selected not in allowed):
+                    allowed = _mapping(info.metadata.get("thinking")).get("values") if info else None
+                    lacks_thinking = isinstance(raw_caps, list) and "thinking" not in raw_caps
+                    if lacks_thinking or (isinstance(allowed, list) and selected not in allowed):
                         notices.append(f"Ignored reasoning {reasoning}: it is not supported by this Ollama model.")
                     else:
                         body["think"] = selected
@@ -507,12 +530,20 @@ class Provider:
         data = await self._request("POST", path, body)
         # Even an empty/refused answer can have loaded a model that needs cleanup.
         if self.provider == "lmstudio":
-            self.last_model_id = data.get("model_instance_id") or self.last_model_id
+            returned_instance = data.get("model_instance_id")
+            if isinstance(returned_instance, str) and returned_instance:
+                self.last_model_id = returned_instance
         else:
             self.last_model_id = model_id
         if data.get("error"):
             raise self._error(400, data)
         if wire_provider == "openai":
+            if data.get("status") in ("failed", "cancelled", "queued", "in_progress"):
+                raise ProviderError(f"OpenAI response did not complete ({data['status']}); the request was not replayed.",
+                                    request_may_be_running=data["status"] in ("queued", "in_progress"))
+            if any(part.get("type") == "refusal" for item in _items(data.get("output"))
+                   for part in _items(item.get("content"))):
+                raise ProviderError("OpenAI declined this request; no caption was produced.")
             text = "".join(_text_blocks(item.get("content"), "output_text", "text")
                            for item in _items(data.get("output")) if item.get("type") == "message")
             thinking = "".join(_text_blocks(item.get("summary"), "summary_text", "text")
@@ -520,15 +551,21 @@ class Provider:
             if data.get("status") == "incomplete":
                 notices.append("The provider returned an incomplete response; increase max_tokens if the output is truncated.")
         elif wire_provider == "anthropic":
+            if data.get("stop_reason") == "refusal":
+                raise ProviderError("Anthropic declined this request; no caption was produced.")
+            if data.get("stop_reason") in ("tool_use", "pause_turn"):
+                raise ProviderError("Anthropic returned an unfinished tool turn, not a final caption. Tool execution is not supported.")
             text = _text_blocks(data.get("content"), "text", "text")
             thinking = _text_blocks(data.get("content"), "thinking", "thinking")
-            if data.get("stop_reason") == "max_tokens":
-                notices.append("The response reached max_tokens and may be truncated.")
+            if data.get("stop_reason") in ("max_tokens", "model_context_window_exceeded"):
+                notices.append("The response reached a token or context limit and may be truncated.")
         elif wire_provider == "lmstudio":
             text = _text_blocks(data.get("output"), "message", "content")
             thinking = _text_blocks(data.get("output"), "reasoning", "content")
         else:
             if wire_provider == "ollama":
+                if data.get("done") is False:
+                    raise ProviderError("Ollama returned an unfinished response; the request was not replayed.", request_may_be_running=True)
                 message = data.get("message") or {}
                 if not isinstance(message, dict):
                     message = {}
@@ -539,7 +576,14 @@ class Provider:
                 if not isinstance(message, dict):
                     message = {}
                 thinking = message.get("reasoning_content", "") or message.get("reasoning", "")
-                if choices and choices[0].get("finish_reason") == "length":
+                finish_reason = choices[0].get("finish_reason") if choices else None
+                if message.get("refusal") or finish_reason == "content_filter" or any(
+                    part.get("type") == "refusal" for part in _items(message.get("content"))
+                ):
+                    raise ProviderError(f"{self.provider} declined this request; no caption was produced.")
+                if finish_reason in ("tool_calls", "function_call"):
+                    raise ProviderError(f"{self.provider} returned a tool call, not a final caption. Tool execution is not supported.")
+                if finish_reason == "length":
                     notices.append("The response reached its output token limit and may be truncated.")
             text = message.get("content", "") or ""
             if isinstance(text, list):
@@ -551,6 +595,8 @@ class Provider:
                 leading_thoughts.append(match.group(1).strip())
                 text = text[match.end():]
             thinking = "\n\n".join(leading_thoughts)
+            if text.lstrip().startswith("<think>"):
+                raise ProviderError(f"{self.provider} returned unfinished thinking without final text. Increase max_tokens or lower the thinking budget.")
         if not isinstance(text, str) or not text.strip():
             raise ProviderError(f"{self.provider} returned no final text. Check the model, token limit, and any refusal in the server logs.")
         usage = data.get("usage") or data.get("stats") or {}

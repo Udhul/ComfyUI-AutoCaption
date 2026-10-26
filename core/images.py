@@ -4,17 +4,20 @@ import base64
 from io import BytesIO
 
 
-def image_items(value):
-    """Flatten ComfyUI lists and BHWC batches while keeping each image HWC."""
+def image_batches(value):
+    """Keep each BHWC tensor as a reference group, including empty groups."""
     if value is None:
         return []
     if isinstance(value, (list, tuple)):
-        return [image for item in value for image in image_items(item)]
+        return [batch for item in value for batch in image_batches(item)]
     if not hasattr(value, "ndim") or value.ndim not in (3, 4):
         raise ValueError("Images must be ComfyUI HWC images or BHWC batches.")
-    if value.ndim == 4:
-        return list(value.unbind(0))
-    return [value]
+    return [list(value.unbind(0))] if value.ndim == 4 else [[value]]
+
+
+def image_items(value):
+    """Flatten ComfyUI lists and BHWC batches while keeping each image HWC."""
+    return [image for batch in image_batches(value) for image in batch]
 
 
 def image_data_url(tensor):

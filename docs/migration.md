@@ -20,6 +20,11 @@ For new workflows:
 - Use **Draw Annotations** directly on generated JSON/text in place of the
   single-consumer parse/render custom connection. Legacy parsing/rendering also
   receives the annotation bug fixes.
+- `per_input` and `grouped` keep their pairing meanings. Use new `per_batch` to
+  keep each IMAGE tensor as a reference group. Modern generation and text
+  transformations now honor per-item controls instead of silently taking the
+  first value. Empty source lists quietly skip downstream work, including native
+  text encoders. See [workflow rules](workflows.md) before supplying control lists.
 
 Show Text keeps saved text and manual node sizing, with one scrollable preview
 for long batches. Node schemas no longer contact a model server. Saved model IDs

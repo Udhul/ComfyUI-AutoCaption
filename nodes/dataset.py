@@ -15,6 +15,7 @@ import torch
 
 from comfy.model_management import throw_exception_if_processing_interrupted
 from comfy_api.latest import io
+from comfy_execution.graph_utils import ExecutionBlocker
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
@@ -168,7 +169,8 @@ class LoadDataset(io.ComfyNode):
                 io.Combo.Input("caption_format", options=CAPTION_FORMATS, default="txt"),
                 io.Boolean.Input("skip_captioned", default=False, tooltip="Skip images with an existing matching sidecar, including empty sidecars."),
                 io.Int.Input("batch_size", default=32, min=1, max=100000),
-                io.Int.Input("batch_index", default=0, min=0, max=1000000),
+                io.Int.Input("batch_index", default=0, min=0, max=1000000, control_after_generate=True,
+                             tooltip="Zero-based page. Choose increment after generation to advance pages on repeated queue runs."),
             ],
             outputs=[
                 io.Image.Output("images", is_output_list=True),
@@ -179,7 +181,7 @@ class LoadDataset(io.ComfyNode):
 
     @classmethod
     def execute(cls, folder="", recursive=False, caption_format="txt", skip_captioned=False, batch_size=32, batch_index=0) -> io.NodeOutput:
-        """Decode a selected page to RGB tensors, returning empty lists past its end."""
+        """Decode a selected page to RGB tensors, silently blocking past its end."""
         if batch_size < 1 or batch_index < 0:
             raise ValueError("Dataset batch size must be positive and batch index must be nonnegative.")
         pairs = _files(folder, recursive, caption_format, skip_captioned)
@@ -197,6 +199,8 @@ class LoadDataset(io.ComfyNode):
             images.append(tensor)
             filenames.append(name)
             captions.append(_read_caption(caption_path, caption_format))
+        if not filenames:
+            return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(3)))
         return io.NodeOutput(images, filenames, captions)
 
     @classmethod

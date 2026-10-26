@@ -6,9 +6,10 @@ import logging
 from comfy_api.latest import io
 from comfy import model_management
 from comfy.utils import ProgressBar
+from comfy_execution.graph_utils import ExecutionBlocker
 
-from ..core.images import image_data_url, image_items
-from ..core.model import ModelHandle, interruptible, model_session
+from ..core.images import image_data_url, image_items, image_batches
+from ..core.model import ModelHandle, model_session
 from ..core.providers import ProviderError, parse_parameters
 from .model import MODEL
 
@@ -19,7 +20,7 @@ def scalar(value, default=None):
     """Unwrap a constant widget in ComfyUI's list-input execution mode."""
     if isinstance(value, (list, tuple)):
         if len(value) > 1:
-            raise ValueError("Only prompt and image accept batches; share one model and one set of controls per Generate node.")
+            raise ValueError("Use one model, inference mode, error policy, and memory policy per Generate node.")
         return value[0] if value else default
     return value if value is not None else default
 
@@ -33,15 +34,20 @@ def text_items(value):
     return [str(value)]
 
 
+def repeat_last(values, index, default=None):
+    """Use ComfyUI's repeat-last rule without indexing an absent optional input."""
+    return values[min(index, len(values) - 1)] if values else default
+
+
 def request_groups(prompts, images, mode):
-    """Pair repeat-last text/images, or combine all items into one request."""
+    """Pair prompts with individual images or intact image groups, or combine all."""
     if mode == "grouped":
         return [("\n\n".join(prompts), images)]
-    if mode != "per_input":
-        raise ValueError("Inference mode must be per_input or grouped.")
-    return [(prompts[min(i, len(prompts) - 1)] if prompts else "",
-             [images[min(i, len(images) - 1)]] if images else [])
-            for i in range(max(len(prompts), len(images), 1))]
+    if mode not in {"per_input", "per_batch"}:
+        raise ValueError("Inference mode must be per_input, per_batch, or grouped.")
+    groups = images if mode == "per_batch" else [[image] for image in images]
+    return [(repeat_last(prompts, i, ""), repeat_last(groups, i, []))
+            for i in range(max(len(prompts), len(groups), 1))]
 
 
 class Inference(io.ComfyNode):
@@ -51,7 +57,7 @@ class Inference(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="AutoCaptionInference", display_name="Generate / Caption", category="autocaption",
-            description="Text-only or vision generation. Per-input repeats the shorter input's last item; grouped sends all inputs together. Errors can stop or return an explicit status per item.",
+            description="Generate text or captions. Per-input handles each image; per-batch keeps each IMAGE tensor as a reference group; grouped sends everything together. Prompts and generation controls support repeat-last lists.",
             inputs=[
                 MODEL.Input("model_proxy"),
                 io.String.Input("prompt", multiline=True, default="Describe this image in one paragraph."),
@@ -64,7 +70,7 @@ class Inference(io.ComfyNode):
                                 tooltip="Only the literal {prompt} is replaced. JSON braces and other text stay unchanged."),
                 io.String.Input("parameters", default="", multiline=True, optional=True, advanced=True,
                                 tooltip="Optional Generation Settings output or JSON object. See provider documentation for supported controls."),
-                io.Combo.Input("inference_mode", options=["per_input", "grouped"], default="per_input", optional=True),
+                io.Combo.Input("inference_mode", options=["per_input", "per_batch", "grouped"], default="per_input", optional=True),
                 io.Boolean.Input("release_comfy_models", default=False, optional=True,
                                  tooltip="Explicitly free local ComfyUI models before generation. Useful when the server shares this GPU."),
                 io.Boolean.Input("unload_after_execution", default=False, optional=True,
@@ -85,22 +91,45 @@ class Inference(io.ComfyNode):
         handle = scalar(model_proxy)
         if not isinstance(handle, ModelHandle):
             raise ValueError("Connect a Model Connection node to model_proxy.")
-        params = parse_parameters(scalar(parameters, ""))
-        for key, value in (("temperature", scalar(temperature, -1)), ("seed", scalar(seed, -1))):
-            if value >= 0:
-                params[key] = value
-        params = parse_parameters(params)
-        system = scalar(system_prompt, "")
-        template = scalar(prompt_template, "{prompt}")
-        prompts, images = text_items(prompt), image_items(image)
-        # A connected empty dataset page is zero work, not a text-only request.
-        if (image is not None and not images) or (prompt is not None and not prompts):
-            return io.NodeOutput([], [], [])
-        groups = request_groups(prompts, images, scalar(inference_mode, "per_input"))
+        prompts = text_items(prompt)
+        inference_mode = scalar(inference_mode, "per_input")
+        images = image_batches(image) if inference_mode == "per_batch" else image_items(image)
+        controls = {
+            "parameters": parameters, "temperature": temperature, "seed": seed,
+            "system_prompt": system_prompt, "prompt_template": prompt_template,
+            "fallback_text": fallback_text,
+        }
+        defaults = {"parameters": "", "temperature": -1, "seed": -1, "system_prompt": "",
+                    "prompt_template": "{prompt}", "fallback_text": ""}
+        controls = {name: [defaults[name] if item is None else item for item in
+                           (value if isinstance(value, (list, tuple)) else [value])]
+                    for name, value in controls.items()}
+        # A silent blocker composes with ordinary nodes whose other inputs are nonempty.
+        if ((image is not None and not images) or (prompt is not None and not prompts)
+                or any(not values for values in controls.values())):
+            return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(3)))
+        if inference_mode == "per_batch" and images and not any(images):
+            return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(3)))
+        if inference_mode == "grouped" and any(len(values) > 1 for values in controls.values()):
+            raise ValueError("Grouped mode makes one request: use one value per generation control, or per_batch for variations.")
+        groups = request_groups(prompts, images, inference_mode)
+        count = max(len(groups), *(len(values) for name, values in controls.items() if name != "fallback_text"))
+        groups = [repeat_last(groups, index) for index in range(count)]
+        parameter_sets = []
+        for index in range(count):
+            params = parse_parameters(repeat_last(controls["parameters"], index, ""))
+            for key in ("temperature", "seed"):
+                value = repeat_last(controls[key], index, -1)
+                if value >= 0:
+                    params[key] = value
+            parameter_sets.append(parse_parameters(params))
         mode = scalar(on_error, "stop")
         if mode not in {"stop", "continue"}:
             raise ValueError("on_error must be stop or continue.")
-        fallback = scalar(fallback_text, "")
+
+        def fallback(index):
+            return repeat_last(controls["fallback_text"], index, "")
+
         results, thinking, statuses = [], [], []
         progress = ProgressBar(len(groups))
         session = None
@@ -109,11 +138,19 @@ class Inference(io.ComfyNode):
                 for index, (text, images) in enumerate(groups):
                     model_management.throw_exception_if_processing_interrupted()
                     try:
+                        template = repeat_last(controls["prompt_template"], index, "{prompt}")
                         rendered = template.replace("{prompt}", text)
+                        if inference_mode == "per_batch" and image is not None and not images:
+                            raise ValueError("An image reference group is empty; remove it or supply images for this item.")
                         if not rendered.strip() and not images:
                             raise ValueError("Provide a nonempty prompt or an image.")
-                        encoded = [image_data_url(item) for item in images]
-                        response = await interruptible(session.provider.generate(session.model_id, rendered, system, encoded, params))
+                        encoded = []
+                        for item in images:
+                            model_management.throw_exception_if_processing_interrupted()
+                            encoded.append(image_data_url(item))
+                        response = await session.request(session.provider.generate(
+                            session.model_id, rendered, repeat_last(controls["system_prompt"], index, ""),
+                            encoded, parameter_sets[index]))
                         if response.model_id:
                             session.model_id = response.model_id
                             session.used = True
@@ -124,13 +161,13 @@ class Inference(io.ComfyNode):
                         session.uncertain = getattr(exc, "request_may_be_running", False)
                         if mode == "stop":
                             raise
-                        results.append(fallback)
+                        results.append(fallback(index))
                         thinking.append("")
                         statuses.append({"ok": False, "index": index, "error": str(exc), "warnings": []})
                         if session.uncertain:
                             # Reissuing while a timed-out server may still be running can duplicate work.
                             for remaining in range(index + 1, len(groups)):
-                                results.append(fallback)
+                                results.append(fallback(remaining))
                                 thinking.append("")
                                 statuses.append({"ok": False, "index": remaining,
                                                  "error": "Skipped because the previous request's server completion is unknown.", "warnings": []})
@@ -142,7 +179,7 @@ class Inference(io.ComfyNode):
             # Connection/loading failures apply to all entries, preserving dataset alignment.
             while len(results) < len(groups):
                 index = len(results)
-                results.append(fallback)
+                results.append(fallback(index))
                 thinking.append("")
                 statuses.append({"ok": False, "index": index, "error": str(exc), "warnings": []})
         if session:

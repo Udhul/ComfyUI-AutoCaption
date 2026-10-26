@@ -1,11 +1,13 @@
 # ComfyUI AutoCaption
 
-Reusable text and image captioning nodes for **LM Studio, OpenAI, Anthropic,
-Ollama, and OpenAI-compatible servers**, using ComfyUI's V3 node API.
+Reusable captioning, prompt refinement, and dataset nodes for **LM Studio,
+OpenAI, Anthropic, Ollama, and OpenAI-compatible servers**, using ComfyUI's V3 API.
 
 Connect **Model Connection → Generate / Caption → Show Text**. One connection
 can feed several generation nodes with different prompts and settings. Image
-input is optional. Provider models run on their server, not inside this package.
+input is optional. Send generated text to native text encoders for text-to-image
+or image-editing workflows. Provider models run on their server; native encoder
+loaders use ComfyUI's own model management.
 
 ## Install
 
@@ -38,8 +40,16 @@ remains explicit. See the [API and parameter matrix](docs/providers.md).
 | Unload Model | Explicit resource boundary after generated text |
 | Load Dataset; Save Dataset | Image/caption sidecars, deterministic pages, preserved filenames and dimensions |
 | Draw Annotations | Model-generated boxes, polygons, points, or masks → IMAGE, MASK, and JSON text |
+| Text List; Extract JSON Value | Prompt batches and strict structured-output extraction into ordinary text |
 | Text Adder / Replacer / Joiner; Text Condition | Reusable text transformations and standard BOOLEAN predicates |
 | Batch Creator (Expanding); Select List/Batch Item; Show Text; Print Text | Standard-value batching, selection, preview, debugging |
+| Load Sharded Text Encoder | Reuse compatible local Hugging Face safetensors shards as a native CLIP without creating another model file |
+
+Generate handles individual images, reference groups, or all inputs together.
+Prompts and generation controls can vary per item. The [workflow examples](examples/)
+include dataset captioning, draft/critique/refinement, text-to-image, image-to-image,
+and Qwen image-edit conditioning. Existing GGUF files can also feed compatible
+native encoders through ComfyUI-GGUF; see [encoder compatibility](docs/encoders.md).
 
 ## Memory and failures
 
@@ -57,6 +67,7 @@ automatically; a disconnected server may still finish its work.
 
 - [Nodes, batches, datasets, and annotations](docs/workflows.md)
 - [Provider contracts and advanced settings](docs/providers.md)
+- [Shared model files, GGUF, and native diffusion encoders](docs/encoders.md)
 - [Architecture, caching, and resource ownership](docs/architecture.md)
 - [Development and no-inference verification](docs/development.md)
 - [Migration from existing workflows](docs/migration.md)

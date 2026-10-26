@@ -331,6 +331,175 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 Provider(ModelConfig("openai_compatible", value))
 
+    async def test_lmstudio_mixed_batch_routes_reuse_exact_instance_and_fresh_parameters(self):
+        transport = Transport(
+            {"model_instance_id": "instance", "output": [{"type": "message", "content": "first"}]},
+            {"choices": [{"message": {"content": "second"}}]},
+            {"model_instance_id": "instance", "output": [{"type": "message", "content": "third"}]},
+            {"success": True},
+        )
+        provider = Provider(ModelConfig("lmstudio", model="model-key"), transport)
+        provider._models["model-key"] = ModelInfo("model-key", metadata={"capabilities": {
+            "reasoning": {"allowed_options": ["off", "high"]},
+        }})
+        first = await provider.generate("model-key", "First", "One", [], {"reasoning": "high"})
+        second = await provider.generate(first.model_id, "Second", "Two", [], {"seed": 42, "temperature": .4})
+        third = await provider.generate(second.model_id, "Third", "Three", [], {"reasoning": "off"})
+        await provider.unload(third.model_id)
+        self.assertEqual([call[1].split("1234")[-1] for call in transport.calls], [
+            "/api/v1/chat", "/v1/chat/completions", "/api/v1/chat", "/api/v1/models/unload",
+        ])
+        first_body, second_body, third_body = [call[2]["json"] for call in transport.calls[:3]]
+        self.assertEqual((first_body["model"], second_body["model"], third_body["model"]), ("model-key", "instance", "instance"))
+        self.assertEqual(second_body["seed"], 42)
+        self.assertEqual(second_body["messages"][0]["content"], "Two")
+        self.assertNotIn("seed", third_body)
+        self.assertNotIn("temperature", third_body)
+        self.assertEqual(third_body["reasoning"], "off")
+        self.assertEqual(transport.calls[-1][2]["json"], {"instance_id": "instance"})
+
+    async def test_lmstudio_instance_alias_metadata_is_fetched_once_per_batch(self):
+        transport = Transport(
+            {"models": [{"key": "model-key", "type": "llm", "loaded_instances": [{"id": "instance"}]}]},
+            {"model_instance_id": "instance", "output": [{"type": "message", "content": "first"}]},
+            {"model_instance_id": "instance", "output": [{"type": "message", "content": "second"}]},
+        )
+        provider = Provider(ModelConfig("lmstudio", model="instance"), transport)
+        await provider.generate("instance", "First", "", [])
+        await provider.generate("instance", "Second", "", [])
+        self.assertEqual([call[0] for call in transport.calls], ["GET", "POST", "POST"])
+
+    async def test_unavailable_optional_metadata_is_not_retried_for_each_batch_item(self):
+        transport = Transport(
+            ProviderError("metadata unavailable", status=404),
+            {"output": [{"type": "message", "content": "first"}]},
+            {"output": [{"type": "message", "content": "second"}]},
+        )
+        provider = Provider(ModelConfig("lmstudio", model="manual-id"), transport)
+        first = await provider.generate("manual-id", "First", "", [])
+        second = await provider.generate("manual-id", "Second", "", [])
+        self.assertEqual((first.text, second.text), ("first", "second"))
+        self.assertEqual([call[0] for call in transport.calls], ["GET", "POST", "POST"])
+        self.assertTrue(first.warnings)
+
+    async def test_discovery_ignores_malformed_optional_capabilities_and_model_ids(self):
+        fixtures = {
+            "lmstudio": {"models": [
+                {"key": ["bad"], "type": "llm"}, {"key": "valid", "type": "llm", "capabilities": None},
+            ]},
+            "anthropic": {"data": [
+                {"id": {"bad": "id"}}, {"id": "valid", "capabilities": {"image_input": "unknown"}},
+            ]},
+            "ollama": {"models": [{"model": ["bad"]}, {"model": None, "name": "valid"}]},
+        }
+        for name, data in fixtures.items():
+            with self.subTest(provider=name):
+                models = await Provider(ModelConfig(name), Transport(data)).list_models()
+                self.assertEqual([model.id for model in models], ["valid"])
+                self.assertIsNone(models[0].vision)
+
+    async def test_malformed_nested_capabilities_do_not_break_explicit_controls(self):
+        cases = [
+            ("anthropic", {"capabilities": {"thinking": None, "effort": 3}},
+             {"content": [{"type": "text", "text": "caption"}]}),
+            ("lmstudio", {"capabilities": {"reasoning": "unknown"}},
+             {"output": [{"type": "message", "content": "caption"}]}),
+            ("ollama", {"thinking": None, "capabilities": None},
+             {"message": {"content": "caption"}}),
+        ]
+        for name, metadata, response in cases:
+            with self.subTest(provider=name):
+                provider = Provider(ModelConfig(name, model="fixture"), Transport(response))
+                provider._models["fixture"] = ModelInfo("fixture", metadata=metadata)
+                result = await provider.generate("fixture", "Hi", "", [], {"reasoning": "high"})
+                self.assertEqual(result.text, "caption")
+
+    async def test_invalid_pagination_is_actionable(self):
+        provider = Provider(ModelConfig("anthropic"), Transport({"data": [], "has_more": True, "last_id": ["bad"]}))
+        with self.assertRaisesRegex(ProviderError, "pagination"):
+            await provider.list_models()
+
+    def test_malformed_error_details_preserve_safe_provider_error(self):
+        provider = Provider(ModelConfig("openai"))
+        for detail in (None, 5, ["test-openai"], {"secret": "test-openai"}):
+            with self.subTest(detail=detail):
+                error = provider._error(400, {"error": {"message": detail}})
+                self.assertIsInstance(error, ProviderError)
+                self.assertNotIn("test-openai", str(error))
+                self.assertIn("Check model capabilities", str(error))
+
+    async def test_refused_or_unfinished_responses_are_not_caption_successes(self):
+        cases = [
+            ("openai", {"status": "failed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "partial"}]}]}),
+            ("openai", {"output": [{"type": "message", "content": [{"type": "refusal", "refusal": "declined"}, {"type": "output_text", "text": "partial"}]}]}),
+            ("anthropic", {"stop_reason": "refusal", "content": [{"type": "text", "text": "declined"}]}),
+            ("anthropic", {"stop_reason": "pause_turn", "content": [{"type": "text", "text": "working"}]}),
+            ("openai_compatible", {"choices": [{"finish_reason": "content_filter", "message": {"content": "partial"}}]}),
+            ("openai_compatible", {"choices": [{"message": {"refusal": "declined", "content": "partial"}}]}),
+            ("openai_compatible", {"choices": [{"finish_reason": "tool_calls", "message": {"content": "working"}}]}),
+        ]
+        for name, response in cases:
+            with self.subTest(provider=name, response=response):
+                provider = Provider(ModelConfig(name, model="fixture"), Transport(response))
+                provider._models["fixture"] = ModelInfo("fixture")
+                with self.assertRaises(ProviderError):
+                    await provider.generate("fixture", "Hi", "", [])
+
+    async def test_truncated_embedded_thinking_is_not_used_as_caption(self):
+        for content in ("<think>still reasoning", " <think>first</think><think>unfinished"):
+            with self.subTest(content=content):
+                provider = Provider(ModelConfig("openai_compatible", model="fixture"),
+                                    Transport({"choices": [{"message": {"content": content}}]}))
+                with self.assertRaisesRegex(ProviderError, "unfinished thinking"):
+                    await provider.generate("fixture", "Hi", "", [])
+
+    def test_pasted_secret_is_rejected_as_environment_name_without_echo(self):
+        secret = "sk-proj-test-literal-secret"
+        with self.assertRaises(ValueError) as error:
+            ModelConfig("openai", api_key_env=secret)
+        self.assertNotIn(secret, str(error.exception))
+
+    async def test_lmstudio_stop_uses_compatible_endpoint_with_native_instance(self):
+        transport = Transport(
+            {"models": [{"key": "model-key", "type": "llm", "loaded_instances": [{"id": "instance"}]}]},
+            {"choices": [{"message": {"content": "caption"}}]},
+        )
+        provider = Provider(ModelConfig("lmstudio", model="model-key"), transport)
+        provider._models["model-key"] = ModelInfo("model-key")
+        result = await provider.generate("model-key", "Hi", "", [], {"stop": ["END"]})
+        self.assertEqual(result.model_id, "instance")
+        self.assertEqual(transport.calls[-1][1], "http://127.0.0.1:1234/v1/chat/completions")
+        self.assertEqual(transport.calls[-1][2]["json"]["stop"], ["END"])
+        self.assertEqual(transport.calls[-1][2]["json"]["model"], "instance")
+
+    async def test_provider_specific_budget_is_omitted_with_notice_elsewhere(self):
+        transport = Transport({"choices": [{"message": {"content": "caption"}}]})
+        provider = Provider(ModelConfig("openai_compatible", model="fixture"), transport)
+        result = await provider.generate("fixture", "Hi", "", [], {"thinking_budget": 1024})
+        self.assertNotIn("thinking_budget", transport.calls[0][2]["json"])
+        self.assertIn("thinking_budget", result.warnings[0])
+
+    async def test_newline_credential_produces_safe_error_before_http(self):
+        transport = Transport({"data": []})
+        with patch.dict(os.environ, {"CAPTION_TEST_KEY": "private-key\n"}):
+            with self.assertRaises(ProviderError) as error:
+                await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
+        self.assertNotIn("private-key", str(error.exception))
+        self.assertIn("newline", str(error.exception))
+        self.assertEqual(transport.calls, [])
+
+    async def test_unfinished_remote_response_marks_completion_uncertain(self):
+        for name, response in (
+            ("openai", {"status": "in_progress", "output": []}),
+            ("ollama", {"done": False, "message": {"content": "partial"}}),
+        ):
+            with self.subTest(provider=name):
+                provider = Provider(ModelConfig(name, model="fixture"), Transport(response))
+                provider._models["fixture"] = ModelInfo("fixture")
+                with self.assertRaises(ProviderError) as error:
+                    await provider.generate("fixture", "Hi", "", [])
+                self.assertTrue(error.exception.request_may_be_running)
+
     async def test_real_http_timeout_no_retry_and_safe_uncertain_status(self):
         requests = []
 

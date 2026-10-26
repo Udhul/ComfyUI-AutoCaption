@@ -6,7 +6,7 @@ models or establish access to a hosted account.
 
 | Provider | Generation API | Model discovery | Explicit load/unload |
 | --- | --- | --- | --- |
-| `lmstudio` | Native `/api/v1/chat`; `/v1/chat/completions` for seed or JSON Schema | `/api/v1/models`, including available and loaded models, vision and reasoning capabilities | Yes, exact instance IDs on both generation routes; requires LM Studio 0.4.0+ |
+| `lmstudio` | Native `/api/v1/chat`; `/v1/chat/completions` for seed, JSON Schema, or stop sequences | `/api/v1/models`, including available and loaded models, vision and reasoning capabilities | Yes, exact instance IDs on both generation routes; requires LM Studio 0.4.0+ |
 | `openai` | `/v1/responses` | `/v1/models` | No |
 | `openai_compatible` | `/v1/chat/completions` | `/v1/models`, where the server implements it | No standard API |
 | `anthropic` | `/v1/messages`, version `2026-10-21` | Paginated `/v1/models`, excluding retired models | No |
@@ -74,8 +74,8 @@ OpenAI's list endpoint does not expose these capabilities; its documented
 reasoning-family restrictions are handled conservatively. Unknown models retain
 provider defaults unless an override is explicitly requested.
 
-LM Studio keeps native model discovery and residency controls when seed or JSON
-Schema selects its Chat Completions route. It acquires an exact native instance
+LM Studio keeps native model discovery and residency controls when seed, JSON
+Schema, or stop sequences select its Chat Completions route. It acquires an exact native instance
 before that request, including in `server_default` mode, because Chat Completions
 does not return a native instance ID. This preserves configured loading and
 unloading. Reasoning overrides on that route are omitted with a status note;
@@ -90,7 +90,8 @@ output; tags embedded in the final caption are preserved.
 Anthropic manual thinking uses `thinking_budget` of at least 1,024 and less than
 `max_tokens`; supported modern models can instead use adaptive thinking and
 `reasoning` effort. The newest API deliberately has no temperature/top-P/top-K
-controls. Use a protocol-compatible server's own adapter for its own settings.
+controls. Other adapters omit `thinking_budget` with a status note. Use a
+protocol-compatible server's own adapter for its own settings.
 
 Put provider-specific fields under `advanced`; for example Ollama context size:
 
@@ -122,14 +123,23 @@ Requests are never automatically replayed. Timeouts and cancellation close the
 client connection, but a server may still finish work. Automatic unloading is
 skipped when completion is uncertain to avoid racing that work. Generate can
 either stop on an error or emit fallback text with explicit per-item error
-status; an empty answer is not reported as a successful caption.
+status. Empty answers, explicit refusals, unfinished tool responses, and incomplete
+leading thinking blocks are not accepted as captions. Queued or still-running
+background responses also leave completion uncertain, so they cannot trigger
+automatic unloading.
+
+Cancellation during local image preparation can safely unload an already acquired
+instance when requested. That cleanup uses the configured HTTP timeout; cancelling
+during provider work instead leaves residency uncertain.
 
 ## Official references
 
 - OpenAI: [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create),
+  [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
   [models](https://developers.openai.com/api/reference/resources/models/methods/list),
   [current model compatibility](https://developers.openai.com/api/docs/guides/latest-model).
 - Anthropic: [Messages](https://platform.claude.com/docs/en/api/messages/create),
+  [stop reasons](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons),
   [models and capabilities](https://platform.claude.com/docs/en/api/models/list),
   [2026-10-21 migration](https://platform.claude.com/docs/en/api/migration-2026-10-21).
 - LM Studio: [native API](https://lmstudio.ai/docs/developer/rest),

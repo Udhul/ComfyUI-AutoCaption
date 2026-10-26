@@ -10,6 +10,7 @@ import torch
 from PIL import Image, ImageDraw, ImageFont
 
 from comfy_api.latest import io
+from comfy_execution.graph_utils import ExecutionBlocker
 
 BBOX_FORMATS = ["auto", "xyxy", "xywh", "ltrb", "edge_padding"]
 COORD_MODES = ["auto", "absolute", "normalized"]
@@ -501,7 +502,7 @@ class DrawAnnotations(io.ComfyNode):
         """Render each text/image pair and return standard image, mask, and JSON lists."""
         frames = _image_list(image)
         if not frames:
-            return io.NodeOutput([], [], [])
+            return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(3)))
         formats, modes = _as_list(bbox_format), _as_list(coord_mode)
         groups = [DataParserLogic.parse(value, _repeat_last(formats, i, "auto"), _repeat_last(modes, i, "auto")) for i, value in enumerate(_as_list(text))]
         images, masks, metadata = _render_batch(frames, groups)

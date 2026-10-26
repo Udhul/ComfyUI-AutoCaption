@@ -169,4 +169,6 @@ def test_fractional_edge_boxes_remain_visible_after_clipping(text, mode):
 
 def test_empty_annotation_dataset_returns_empty_lists():
     from autocaption.nodes.structured_render import DrawAnnotations
-    assert DrawAnnotations.execute([], ['[]']).result == ([], [], [])
+    from comfy_execution.graph_utils import ExecutionBlocker
+    assert all(isinstance(output[0], ExecutionBlocker) and output[0].message is None
+               for output in DrawAnnotations.execute([], ['[]']).result)

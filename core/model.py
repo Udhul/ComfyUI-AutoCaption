@@ -75,6 +75,19 @@ class ModelSession:
     used: bool = False
     uncertain: bool = False
 
+    async def request(self, awaitable):
+        """Track uncertainty only when interrupted during provider work."""
+        from comfy import model_management
+
+        try:
+            return await interruptible(awaitable)
+        except (asyncio.CancelledError, model_management.InterruptProcessingException):
+            self.uncertain = True
+            raise
+        except Exception as exc:
+            self.uncertain |= bool(getattr(exc, "request_may_be_running", False))
+            raise
+
 
 @asynccontextmanager
 async def model_session(handle, release_comfy_models=False, unload_after=False):
@@ -94,30 +107,25 @@ async def model_session(handle, release_comfy_models=False, unload_after=False):
         if not manageable and (config.lifecycle == "managed" or unload_after):
             session.warnings.append("This provider has no model load/unload API; lifecycle controls were ignored.")
         acquired = False
-        uncertain = False
         try:
             if manageable and config.lifecycle == "managed":
-                session.model_id = await interruptible(provider.load())
+                session.model_id = await session.request(provider.load())
                 acquired = True
             yield session
-        except (asyncio.CancelledError, model_management.InterruptProcessingException):
-            uncertain = True
-            raise
-        except Exception as exc:
-            uncertain = getattr(exc, "request_may_be_running", False)
-            raise
         finally:
             if provider.last_model_id:
                 session.model_id = provider.last_model_id
                 session.used = True
             if manageable and unload_after:
-                if uncertain or session.uncertain:
+                if session.uncertain:
                     note = "Server completion is unknown after interruption or transport loss; automatic unload was skipped."
                     session.warnings.append(note)
                     logger.warning("AutoCaption: %s", note)
                 elif acquired or session.used or config.provider == "ollama":
                     try:
-                        await interruptible(provider.unload(session.model_id))
+                        # A local preprocessing interrupt must not cancel safe
+                        # cleanup. The provider still enforces its HTTP timeout.
+                        await provider.unload(session.model_id)
                     except Exception as exc:
                         note = f"Model unload failed: {exc}"
                         session.warnings.append(note)
@@ -139,9 +147,14 @@ async def unload_handle(handle):
         models = await interruptible(provider.list_models())
         identifiers = []
         for model in models:
-            instances = model.metadata.get("loaded_instances", [])
+            instances = model.metadata.get("loaded_instances")
+            instances = instances if isinstance(instances, list) else []
             for instance in instances:
+                if not isinstance(instance, dict):
+                    continue
                 identifier = instance.get("id") or instance.get("instance_id")
+                if not isinstance(identifier, str) or not identifier:
+                    continue
                 if identifier == config.model:
                     identifiers = [identifier]
                     break

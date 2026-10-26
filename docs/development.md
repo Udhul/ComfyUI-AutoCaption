@@ -34,16 +34,23 @@ command in its environment settings.
 
 `test.sh` runs pytest against the **real ComfyUI API**, Ruff, JavaScript tests,
 and an isolated CPU ComfyUI server. The HTTP smoke workflow proves registration,
-validation, text/image batching, discovery, shared parameter JSON, and repeated
-LM Studio load/generate/unload with the same cached model connection, structured
-requests, empty dataset pages, mixed image sizes, and source-file cache invalidation. All model
-responses come from loopback fixtures. No hosted account or inference is needed.
+validation, individual/reference-group batching, per-item controls, discovery,
+caption/refinement/JSON-extraction chains, and repeated LM Studio load/generate/unload
+with the same cached model connection. It also checks empty branches, mixed image
+sizes, and source-file cache invalidation. All model responses come from loopback
+fixtures. No hosted account or inference is needed.
 
 Provider tests cover documented payload/response shapes, capability omissions,
 authentication, error sanitization, timeout/no-replay behavior, and exact instance
 selection. Other tests cover dataset containment/alignment, image formats,
 legacy behavior, parser geometry, cache semantics, cancellation, and cleanup.
-Generated artifacts and logs belong in ignored `work/`.
+Real ComfyUI scheduling and native CLIP/Qwen edit nodes are exercised with
+argument-recording CLIP/VAE fixtures. Example graphs are schema-validated using
+a fixture file catalog. Tiny generated safetensors verify shard handling and
+native encoder dispatch. The optional [GGUF check](encoders.md#verification-and-references)
+uses the real external plugin and synthetic quantized data. These checks establish
+file formats and graph boundaries without model inference. Generated artifacts
+and logs belong in ignored `work/`.
 
 To launch the development UI manually: `./test-with-comfy.sh`. That starts CPU
 ComfyUI on port 8189 and does not itself queue a workflow.

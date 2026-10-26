@@ -6,16 +6,30 @@
 vision. Connect a ComfyUI IMAGE to Generate for captions. One connection can feed
 many generators with different prompts, settings, and image inputs.
 
-`per_input` creates one request per text/image pair and repeats the last item
-from the shorter list. A two-image tensor and one prompt produce two captions.
-`grouped` joins prompts with blank lines and sends all images in one request.
-An absent image input is text-only. A connected empty image/prompt list produces
-empty outputs without contacting a provider. Known text-only models reject image inputs
-instead of silently ignoring them.
+| Mode | Request grouping |
+| --- | --- |
+| `per_input` | One request per individual image/prompt pair. A two-image tensor and one prompt produce two captions. |
+| `per_batch` | Each IMAGE tensor stays one reference group. A list of two tensors containing two and three images produces two requests. |
+| `grouped` | Joins all prompts with blank lines and sends all images in one request. |
+
+Prompts, image items/groups, temperature, seed, system prompts, templates, and
+settings JSON repeat their last value when another list is longer. One prompt
+plus three settings therefore produces three variations. `fallback_text` follows
+the resulting items but never creates extra requests. Grouped mode accepts one
+value for each control. Model connection, mode, error policy, and memory toggles
+must be single values per node.
+
+An absent image input is text-only. A connected empty image/prompt/control list
+quietly skips downstream work with ComfyUI's native execution blocker, without
+contacting a provider or invoking a text encoder. An empty group among nonempty
+reference groups is an item error; continue mode preserves its position. Known
+text-only models reject image inputs instead of silently ignoring them.
 
 `system_prompt` is separate from the user prompt. `prompt_template` substitutes
 only the literal `{prompt}`; other braces, including JSON examples, remain intact.
-For reusable prompt construction, connect Text Adder or other STRING nodes.
+For reusable prompt construction, use native **Format Text** (`StringFormat`) or
+Text Adder. Format Text uses named inputs such as `{a}`; escape literal JSON braces
+as `{{` and `}}` there. Generate's template has only the `{prompt}` substitution.
 Generation Settings is optional; [provider controls](providers.md) documents its
 JSON contract. Generate's explicit temperature/seed override matching JSON fields.
 
@@ -32,14 +46,42 @@ establish the desired order. Multiple loaded instances of the same model are
 ambiguous for manual unloading: select an exact instance ID or use the generator's
 `unload_after_execution`, which knows the instance it used.
 
+## Prompt refinement and image generation
+
+For text-to-image, connect **Text List → Generate / Caption → native text encode**.
+Use the native encoder and positive/negative conditioning appropriate to the
+diffusion model. A list of prompts runs downstream nodes once per prompt; a
+latent's batch size independently controls the number of images per prompt.
+
+For refinement, chain explicit draft, critique, and revision Generate nodes,
+sharing one Model Connection. Native Format Text combines the original request
+with earlier results. JSON Schema can request named fields such as `positive`
+and `negative`; **Extract JSON Value** exposes each field as STRING for an encoder.
+These stages can use different system prompts, models, and controls. Inspect
+each stage in Show Text. Extend the acyclic graph with more stages when useful.
+
+For image-to-image or instructed edits, supply both the caption/refined instruction
+and the original image to the model's native workflow. Ordinary img2img encodes
+the original through VAE Encode; Qwen edit nodes also consume reference images
+at their image-aware text encoder. Text alone cannot preserve the source image.
+Use native Rebatch Images/Latents with batch size one when each prompt must pair
+with one image, rather than an entire source tensor. The [advanced examples](../examples/)
+show full text-to-image/img2img graphs and a Qwen edit-conditioning fragment.
+
+To reuse existing model files, see [native encoders and GGUF](encoders.md).
+The correct native CLIP may also feed ComfyUI's Generate Text, sharing one local
+model for refinement and conditioning when that architecture supports generation.
+
 ## Datasets
 
 Load Dataset reads a relative folder beneath ComfyUI's input directory. It sorts
 filenames deterministically, optionally scans subfolders, skips images with an
 existing sidecar if requested, and selects `batch_size` / `batch_index`. Every
 IMAGE list entry is a one-image BHWC tensor, preserving different dimensions.
-Filename and existing-caption STRING lists stay aligned. An empty page is empty
-output; source image/sidecar metadata invalidates the loader cache when files change.
+Filename and existing-caption STRING lists stay aligned. An empty page quietly
+skips downstream work; source image/sidecar metadata invalidates the loader cache
+when files change. Set `batch_index`'s after-generation control to increment for
+successive pages on repeated queue runs, or choose the page manually.
 
 Sidecars share the image stem:
 
@@ -84,8 +126,18 @@ rectangular arrays of box coordinates are not assumed to be masks.
 
 ## Text utilities
 
-Text Adder/Replacer operate on text lists; Text Joiner combines them. Text
-Condition emits a standard BOOLEAN for contains/equality/prefix/regex matching
-and connects to existing routing nodes. Batch Creator (Expanding) combines
-same-type values without resizing images. Select List/Batch Item supports
-negative indices and returns a one-image batch for IMAGE selection.
+Text List parses lines, blank-line-separated paragraphs, or a JSON array of
+strings. Empty entries are skipped by default; JSON preserves other whitespace.
+Text Adder/Replacer broadcast text and transformation inputs using repeat-last
+alignment; Text Joiner combines the resulting list.
+
+Extract JSON Value uses an RFC 6901 pointer: `/positive`, `/prompts/0`, or an
+empty pointer for the entire value. Strings are unquoted; other values stay JSON.
+Keys containing `/` or `~` use `~1` or `~0`. A complete standalone JSON code fence
+is accepted. Missing paths can return an explicit default and `found=false`;
+malformed or ambiguous JSON remains an error rather than becoming a prompt.
+
+Text Condition emits a standard BOOLEAN for contains/equality/prefix/regex
+matching and connects to existing routing nodes. Batch Creator (Expanding)
+combines same-type values without resizing images. Select List/Batch Item
+supports negative indices and returns a one-image batch for IMAGE selection.

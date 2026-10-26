@@ -8,6 +8,7 @@ from PIL import Image
 import torch
 
 from autocaption.nodes import dataset
+from comfy_execution.graph_utils import ExecutionBlocker
 
 
 @pytest.fixture
@@ -44,7 +45,8 @@ def test_skip_captioned_and_page_past_end(directories):
         image(input_dir / f"{name}.png")
     (input_dir / "a.txt").write_text("", encoding="utf-8")
     assert dataset.LoadDataset.execute(skip_captioned=True, batch_size=1, batch_index=1).result[1] == ["c.png"]
-    assert dataset.LoadDataset.execute(batch_size=5, batch_index=1).result == ([], [], [])
+    assert all(isinstance(output[0], ExecutionBlocker) and output[0].message is None
+               for output in dataset.LoadDataset.execute(batch_size=5, batch_index=1).result)
 
 
 @pytest.mark.parametrize("caption_format", ["txt", "json", "csv"])

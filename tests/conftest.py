@@ -18,6 +18,10 @@ sys.path.insert(0, str(COMFYUI))
 from comfy.cli_args import args  # noqa: E402
 
 args.cpu = True
+# Pin the real framework module before pytest prepends this repository's nodes/.
+comfy_nodes = __import__("nodes")
+if Path(comfy_nodes.__file__).resolve() != (COMFYUI / "nodes.py").resolve():
+    raise RuntimeError("Tests must import ComfyUI's real nodes.py, not the custom-node package directory.")
 spec = importlib.util.spec_from_file_location(
     "autocaption", PROJECT / "__init__.py", submodule_search_locations=[str(PROJECT)]
 )

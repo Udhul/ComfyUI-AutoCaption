@@ -184,6 +184,84 @@ def payload_image_size(payload):
         return image.size
 
 
+def verify_refinement(info, session, base, provider):
+    """Chain standard text nodes between caption/refinement, preserving image groups."""
+    instructions = ["Keep the colors", "Make it concise"]
+    systems = ["First group system", "Second group system"]
+    templates = ["first:{prompt}", "second:{prompt}"]
+    parameters = [{"temperature": 0.2, "top_p": 0.9, "seed": 21},
+                  {"temperature": 0.8, "top_p": 0.5, "seed": 22}]
+    schema = {"type": "object", "properties": {"caption": {"type": "string"}},
+              "required": ["caption"], "additionalProperties": False}
+    graph = {
+        "instructions": node(info, "AutoCaptionTextList", text=json.dumps(instructions), format="json"),
+        "systems": node(info, "AutoCaptionTextList", text=json.dumps(systems), format="json"),
+        "templates": node(info, "AutoCaptionTextList", text=json.dumps(templates), format="json"),
+        "parameters": node(info, "AutoCaptionTextList",
+                           text=json.dumps([json.dumps(item) for item in parameters]), format="json"),
+        "pair": node(info, "EmptyImage", width=64, height=64, batch_size=2, color=0),
+        "triple": node(info, "EmptyImage", width=64, height=64, batch_size=3, color=255),
+        "groups": node(info, "AutoCaptionBatchCreatorExpanding", **{
+            "inputs.input0": ["pair", 0], "inputs.input1": ["triple", 0],
+        }),
+        "shared_model": node(info, "AutoCaptionModelLoader", provider="openai_compatible",
+                             base_url=f"http://127.0.0.1:{provider.server_port}/v1",
+                             model="fixture-model", api_key_env="AUTOCAPTION_SMOKE_UNUSED_KEY"),
+        "caption_groups": node(info, "AutoCaptionInference", model_proxy=["shared_model", 0],
+                               prompt=["instructions", 0], image=["groups", 0], inference_mode="per_batch",
+                               parameters=["parameters", 0], system_prompt=["systems", 0],
+                               prompt_template=["templates", 0]),
+        "combine": node(info, "StringFormat", f_string="Instruction: {a}\nCaption: {b}\nRefine.", **{
+            "values.a": ["instructions", 0], "values.b": ["caption_groups", 0],
+        }),
+        "refine": node(info, "AutoCaptionInference", model_proxy=["shared_model", 0],
+                       prompt=["combine", 0], parameters=json.dumps({"json_schema": schema})),
+        "extract": node(info, "AutoCaptionJSONExtract", text=["refine", 0], pointer="/caption"),
+        "refined_text": node(info, "AutoCaptionShowText", text=["extract", 0]),
+    }
+    call_count = len(provider.calls)
+    result = queue(session, base, graph)
+    expected = [f"Instruction: {instruction}\nCaption: fixture:{prefix}:{instruction}\nRefine."
+                for instruction, prefix in zip(instructions, ["first", "second"])]
+    assert result["outputs"]["refined_text"]["text"] == expected, result
+    calls = provider.calls[call_count:]
+    assert len(calls) == 4 and all(path == "/v1/chat/completions" for path, _ in calls), calls
+    for index, (_, body) in enumerate(calls[:2]):
+        assert body["messages"][0] == {"role": "system", "content": systems[index]}
+        content = body["messages"][-1]["content"]
+        assert content[0]["text"] == templates[index].replace("{prompt}", instructions[index])
+        assert sum(item["type"] == "image_url" for item in content) == index + 2
+        assert all(body[key] == value for key, value in parameters[index].items())
+    for index, (_, body) in enumerate(calls[2:]):
+        assert body["messages"][-1]["content"] == expected[index]
+        assert body["response_format"]["json_schema"]["schema"] == schema
+
+    # A settings list may create variants even when the instruction is singular.
+    variants = [{"temperature": value, "seed": index + 31}
+                for index, value in enumerate([0.1, 0.3, 0.9])]
+    graph["instructions"]["inputs"]["text"] = json.dumps(["One instruction"])
+    graph["parameters"]["inputs"]["text"] = json.dumps([json.dumps(item) for item in variants])
+    call_count = len(provider.calls)
+    result = queue(session, base, graph)
+    expected = [f"Instruction: One instruction\nCaption: fixture:{prefix}:One instruction\nRefine."
+                for prefix in ["first", "second", "second"]]
+    assert result["outputs"]["refined_text"]["text"] == expected, result
+    calls = provider.calls[call_count:]
+    assert len(calls) == 6, calls
+    for index, (_, body) in enumerate(calls[:3]):
+        assert body["messages"][0]["content"] == systems[min(index, 1)]
+        content = body["messages"][-1]["content"]
+        assert sum(item["type"] == "image_url" for item in content) == [2, 3, 3][index]
+        assert all(body[key] == value for key, value in variants[index].items())
+    assert [body["messages"][-1]["content"] for _, body in calls[3:]] == expected
+
+    graph["instructions"]["inputs"].update(text="", format="lines")
+    call_count = len(provider.calls)
+    blocked = queue(session, base, graph)
+    assert len(provider.calls) == call_count, "Empty text lists must block both generation stages"
+    assert "refined_text" not in blocked["outputs"], blocked
+
+
 def verify_dataset(info, session, base, provider, scratch):
     """Exercise empty pages and mixed-size image/caption round trips through the queue."""
     inputs = scratch / "input" / "fixtures"
@@ -302,7 +380,8 @@ def main():
                 assert result["outputs"]["3"]["text"] == ["a dog!"], result
                 verify_graphs(info, session, base, provider)
                 verify_dataset(info, session, base, provider, scratch)
-                print(f"PASS: {len(ours)} registered nodes; text, vision batches, settings, discovery, native/hybrid lifecycle, and dataset/cache queues.")
+                verify_refinement(info, session, base, provider)
+                print(f"PASS: {len(ours)} registered nodes; text, vision batches/groups, caption/refinement chains, settings, discovery, lifecycle, and dataset/cache queues.")
             except BaseException:
                 log.flush()
                 print(log_path.read_text(encoding="utf-8")[-12000:], file=sys.stderr)

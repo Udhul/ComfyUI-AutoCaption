@@ -1,0 +1,35 @@
+{
+  "shared_encoder": {
+    "class_type": "AutoCaptionShardedTextEncoderLoader",
+    "inputs": {
+      "index": "your-qwen3-4b/model.safetensors.index.json",
+      "encoder_type": "lumina2",
+      "device": "default"
+    }
+  },
+  "refine": {
+    "class_type": "TextGenerate",
+    "inputs": {
+      "clip": ["shared_encoder", 0],
+      "prompt": "Expand this image idea into one concise visual description. Preserve the subject and avoid commentary: a small sailboat on a misty lake at dawn.",
+      "max_length": 512,
+      "sampling_mode": "off",
+      "thinking": false,
+      "use_default_template": true,
+      "mtp": "off"
+    }
+  },
+  "conditioning": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["shared_encoder", 0],
+      "text": ["refine", 0]
+    }
+  },
+  "review": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": ["refine", 0]
+    }
+  }
+}

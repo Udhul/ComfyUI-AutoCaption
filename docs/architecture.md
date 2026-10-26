@@ -4,7 +4,8 @@
 list semantics, progress, and workflow outputs. `core/providers.py` owns REST
 serialization, model metadata, parameter compatibility, and HTTP errors.
 `core/model.py` owns execution-scoped resource ordering; `core/images.py` owns
-provider image encoding. Discovery has a small server route and an explicit
+provider image encoding. `core/encoders.py` reads existing sharded checkpoints
+through native ComfyUI encoders. Discovery has a small server route and an explicit
 frontend refresh action because endpoints differ per node.
 
 ## Reuse boundaries
@@ -22,14 +23,30 @@ single-consumer custom type survives only to load existing legacy workflows.
 Text Condition emits BOOLEAN for existing ComfyUI routing nodes instead of
 introducing another branching engine.
 
+Text List emits ordinary STRING lists. Extract JSON Value handles strict JSON
+Pointer selection; native Format Text assembles reusable multi-input prompts.
+Explicit draft/critique/revision stages form an ordinary ComfyUI graph. Native
+Generate Text can reuse a compatible CLIP for refinement and conditioning;
+there is no second implementation of that node here.
+
+HTTP generation and native diffusion encoding have different contracts. A
+provider result is text, never fabricated CONDITIONING. The sharded loader
+returns native CLIP and keeps allocation, tokenization, encoding, and offloading
+with ComfyUI. Existing ComfyUI-GGUF handles compatible quantized encoders.
+See [encoder compatibility](encoders.md) for the exact limits.
+
 ## Caching and lifecycle
 
 ComfyUI owns ordinary graph caching. Unchanged generation inputs can reuse
 cached text; change a prompt, setting, or seed to request another execution.
 A seed is not a promise of determinism on providers that do not support it.
 Pure nodes need no extra input hashing, especially no CPU copies of image
-batches for fingerprints. Dataset loading fingerprints source file metadata;
+batches for fingerprints. Dataset and sharded encoder loading fingerprint source file metadata;
 Save Dataset and Unload Model intentionally execute whenever queued.
+
+Generation preserves aligned result/thinking/status lists. Empty source branches
+use ComfyUI's silent ExecutionBlocker so a nonempty downstream model input cannot
+accidentally cause execution against an empty text list.
 
 Cached connections never record a permanent `is_loaded` flag. Managed loading
 rechecks server residency on each generation execution, so a connection remains
@@ -47,17 +64,10 @@ automatic VRAM swapping across processes. Optional local release calls the
 real ComfyUI memory helpers; optional server unload targets the selected
 instance. See [provider residency and failures](providers.md#residency-and-failures).
 
-## Backlog disposition
+## Scope
 
-The working paths now replace the previous inference/proxy placeholders:
-provider/model selection, multi-provider text/vision generation, shared settings,
-progress and cancellation, dataset input/output, text predicates, manual unload,
-annotation rendering, and real framework integration tests.
-
-The former planning directory also proposed reference-counted remote models,
-automatic cross-process VRAM balancing, separate vision-only loader classes,
-and mandatory unloading. These are replaced by the simpler policies above:
-metadata filtering in one loader, execution-scoped operations, and opt-in memory
-controls. Speculative agent/tool execution, conversation persistence, token
-streaming, and general automation engines are outside this captioning package's
-implemented contract. Batch progress is supported; responses return when complete.
+The package supports captioning, prompt preparation/refinement, datasets, and
+native encoder reuse. Autonomous tool execution, conversation persistence,
+cross-process VRAM balancing, and a general loop engine are outside its contract.
+Batch progress is supported; responses return when complete. Extend workflows
+with standard ComfyUI nodes before adding a new abstraction here.

@@ -13,14 +13,17 @@ connection feeding several generation nodes is useful reuse.
   `ComfyExtension`. Consult current official documentation and framework source
   before changing protocol/schema behavior. Do not make substitute framework
   stubs pass as integration tests.
-- Use standard IMAGE, MASK, STRING, and BOOLEAN values. The model connection is
-  the one justified custom type; reusable generation settings are JSON text.
+- Use standard IMAGE, MASK, STRING, BOOLEAN, and native CLIP/CONDITIONING values.
+  The model connection is the one justified custom type; reusable generation
+  settings are JSON text. Reuse native formatting, encoding, and generation
+  nodes where they already serve the purpose; see [encoder contracts](docs/encoders.md).
 - Keep existing functional node IDs, socket/widget order, and batch behavior
   compatible. Place superseded nodes in `autocaption/legacy`. Fix legacy bugs
   with focused regression tests; preserve optional swap/unload controls.
 - No LLM or diffusion inference, model downloads, paid API requests, or live
   provider load/unload during cloud development. Use deterministic local HTTP
-  fixtures, real CPU ComfyUI execution, and generated tiny test tensors.
+  fixtures, real CPU ComfyUI execution, and generated tiny test tensors/files.
+  Test actual list scheduling and empty branches, not just direct node calls.
 - Memory controls are opt-in. Do not infer shared GPUs from hostnames, evict
   unrelated server models, or invent remote RAM/VRAM guarantees. Cancellation
   must propagate; credentials, prompts, and image payloads must stay out of logs.

@@ -1,0 +1,286 @@
+"""Real Comfy scheduling and encoder handoffs, with protocol spies and no inference.
+
+The CLIP/VAE fixtures only record arguments and return tiny marker tensors.
+They do not claim that model quality, numerical conditioning, or GPU kernels were tested.
+"""
+
+import json
+
+import pytest
+import torch
+
+import nodes as comfy_nodes
+from comfy_api.latest import _io, io
+from comfy_execution.graph_utils import ExecutionBlocker
+from comfy_extras.nodes_qwen import TextEncodeQwenImageEdit, TextEncodeQwenImageEditPlus, TextEncodeQwenImage21
+from comfy_extras.nodes_string import JsonExtractString, StringFormat
+from comfy_extras.nodes_textgen import TextGenerate
+from execution import _async_map_node_over_list, get_output_from_returns, resolve_map_node_over_list_results
+
+from autocaption.core import model as resources
+from autocaption.core.model import ModelHandle
+from autocaption.core.providers import Generation, ModelConfig
+from autocaption.nodes.dataset import LoadDataset
+from autocaption.nodes.encoders import ShardedTextEncoderLoader
+from autocaption.nodes.inference import Inference
+
+
+async def schedule(node_type, **inputs):
+    """Use ComfyUI's actual list mapper, V3 input expansion, and output merging."""
+    if issubclass(node_type, io.ComfyNode):
+        instance = node_type
+        live_inputs = {key: values[0] if values else None for key, values in inputs.items()}
+        _, _, v3_data = _io.get_finalized_class_inputs(node_type.INPUT_TYPES(), live_inputs)
+        v3_data["hidden_inputs"] = {}
+    else:
+        instance, v3_data = node_type(), None
+    returns = await _async_map_node_over_list(
+        "autocaption-test", node_type.__name__, instance, inputs, instance.FUNCTION, v3_data=v3_data,
+    )
+    returns = await resolve_map_node_over_list_results(returns)
+    output, _, expanded = get_output_from_returns(returns, instance)
+    assert not expanded
+    return output
+
+
+class EncoderSpy:
+    """Record the native encoder contract without loading or running a model."""
+
+    def __init__(self):
+        self.calls = []
+
+    def tokenize(self, text, **kwargs):
+        tokens = {"text": text, "options": kwargs}
+        self.calls.append(tokens)
+        return tokens
+
+    def encode_from_tokens_scheduled(self, tokens):
+        return [[torch.zeros(1, 2, 3), {"fixture_prompt": tokens["text"]}]]
+
+
+class VAESpy:
+    """Record reference-image routing; zeros are fixtures, not encoded pixels."""
+
+    def __init__(self):
+        self.calls = []
+
+    def encode(self, image):
+        self.calls.append(image)
+        return torch.zeros(image.shape[0], 4, 2, 2)
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    class ProviderSpy:
+        calls = []
+
+        def __init__(self, config):
+            self.config = config
+            self.last_model_id = ""
+
+        async def load(self):
+            self.calls.append({"action": "load"})
+            self.last_model_id = "fixture-instance"
+            return self.last_model_id
+
+        async def generate(self, model_id, prompt, system_prompt, images, parameters):
+            self.calls.append({"action": "generate", "prompt": prompt, "system": system_prompt,
+                               "images": images, "parameters": parameters})
+            if system_prompt == "rewrite":
+                text = json.dumps({"positive": "revised:" + prompt, "negative": "blur"})
+            else:
+                text = "caption:" + prompt
+            self.last_model_id = "fixture-instance"
+            return Generation(text, model_id=self.last_model_id)
+
+        async def unload(self, model_id):
+            self.calls.append({"action": "unload", "model": model_id})
+
+    monkeypatch.setattr(resources, "Provider", ProviderSpy)
+    return ProviderSpy
+
+
+def connection():
+    return ModelHandle(ModelConfig("lmstudio", model="fixture-model", lifecycle="managed"))
+
+
+async def test_caption_template_refine_and_native_text_encode_preserve_pairing(provider):
+    shared = connection()
+    captions = await schedule(Inference, model_proxy=[shared], prompt=["first", "second"],
+                              image=[torch.zeros(2, 8, 6, 3)])
+    assert captions[0] == ["caption:first", "caption:second"]
+    assembled = await schedule(StringFormat, **{
+        "values.a": ["make it night"], "values.b": captions[0],
+        "f_string": ["{a}\nScene: {b}"],
+    })
+    rewritten = await schedule(Inference, model_proxy=[shared], prompt=assembled[0],
+                               system_prompt=["rewrite"], unload_after_execution=[True])
+    positive = await schedule(JsonExtractString, json_string=rewritten[0], key=["positive"])
+    negative = await schedule(JsonExtractString, json_string=rewritten[0], key=["negative"])
+    clip = EncoderSpy()
+    positive_conditioning = await schedule(comfy_nodes.CLIPTextEncode, clip=[clip], text=positive[0])
+    negative_conditioning = await schedule(comfy_nodes.CLIPTextEncode, clip=[clip], text=negative[0])
+    expected = ["revised:make it night\nScene: caption:first", "revised:make it night\nScene: caption:second"]
+    assert [entry[0][1]["fixture_prompt"] for entry in positive_conditioning[0]] == expected
+    assert [entry[0][1]["fixture_prompt"] for entry in negative_conditioning[0]] == ["blur", "blur"]
+    requests = [call for call in provider.calls if call["action"] == "generate"]
+    assert [len(call["images"]) for call in requests] == [1, 1, 0, 0]
+    assert provider.calls[-1] == {"action": "unload", "model": "fixture-instance"}
+
+
+async def test_per_batch_reference_sets_and_controls_map_to_one_prompt_each(provider):
+    outputs = await schedule(
+        Inference, model_proxy=[connection()], prompt=["compare first", "compare second"],
+        image=[torch.zeros(2, 5, 7, 3), torch.ones(3, 4, 6, 3)],
+        inference_mode=["per_batch"], system_prompt=["system A", "system B"],
+        parameters=['{"max_tokens": 32}', '{"max_tokens": 64}'],
+    )
+    requests = [call for call in provider.calls if call["action"] == "generate"]
+    assert outputs[0] == ["caption:compare first", "caption:compare second"]
+    assert [len(call["images"]) for call in requests] == [2, 3]
+    assert [call["system"] for call in requests] == ["system A", "system B"]
+    assert [call["parameters"]["max_tokens"] for call in requests] == [32, 64]
+
+
+async def test_empty_dataset_branch_silently_skips_generation_and_native_encoder(provider, tmp_path, monkeypatch):
+    monkeypatch.setattr("autocaption.nodes.dataset.folder_paths.get_input_directory", lambda: str(tmp_path))
+    loaded = await schedule(LoadDataset, folder=[""], recursive=[False], caption_format=["txt"],
+                            skip_captioned=[False], batch_size=[8], batch_index=[0])
+    captions = await schedule(Inference, model_proxy=[connection()], prompt=["caption this"], image=loaded[0])
+    clip = EncoderSpy()
+    encoded = await schedule(comfy_nodes.CLIPTextEncode, clip=[clip], text=captions[0])
+    assert len(encoded[0]) == 1 and isinstance(encoded[0][0], ExecutionBlocker)
+    assert encoded[0][0].message is None
+    assert clip.calls == []
+    assert provider.calls == []
+
+
+async def test_connected_empty_generation_input_silently_skips_native_encoder(provider):
+    captions = await schedule(Inference, model_proxy=[connection()], prompt=["caption this"], image=[])
+    clip = EncoderSpy()
+    encoded = await schedule(comfy_nodes.CLIPTextEncode, clip=[clip], text=captions[0])
+    assert isinstance(encoded[0][0], ExecutionBlocker)
+    assert clip.calls == [] and provider.calls == []
+
+
+@pytest.mark.parametrize("encoder_type,image_key", [
+    (TextEncodeQwenImageEdit, "image"),
+    (TextEncodeQwenImageEditPlus, "image1"),
+])
+async def test_refined_prompt_keeps_original_image_on_native_qwen_edit_path(provider, encoder_type, image_key):
+    source = torch.full((1, 8, 12, 3), 0.25)
+    generated = await schedule(Inference, model_proxy=[connection()], prompt=["change the coat to red"], image=[source])
+    clip, vae = EncoderSpy(), VAESpy()
+    encoded = await schedule(encoder_type, clip=[clip], prompt=generated[0], vae=[vae], **{image_key: [source]})
+    assert clip.calls[0]["text"].endswith("caption:change the coat to red")
+    assert len(clip.calls[0]["options"]["images"]) == 1
+    assert torch.allclose(clip.calls[0]["options"]["images"][0].mean(), torch.tensor(0.25))
+    assert len(vae.calls) == 1
+    assert len(encoded[0][0][0][1]["reference_latents"]) == 1
+
+
+async def test_qwen_image21_reference_images_and_positive_negative_prompts_stay_paired():
+    clip, vae = EncoderSpy(), VAESpy()
+    encoded = await schedule(TextEncodeQwenImage21, **{
+        "clip": [clip], "prompt": ["make the coat red"], "negative_prompt": ["blur"],
+        "vae": [vae], "resolution": [64],
+        "images.image_1": [torch.full((1, 64, 64, 3), 0.25)],
+        "images.image_2": [torch.full((1, 64, 64, 3), 0.75)],
+    })
+    assert [call["text"] for call in clip.calls] == ["make the coat red", "blur"]
+    assert all(len(call["options"]["images"]) == 2 for call in clip.calls)
+    assert all(call["options"]["keep_vision"] is False for call in clip.calls)
+    assert [float(image.mean()) for image in vae.calls] == [0.25, 0.75]
+    assert len(encoded[0][0][0][1]["reference_latents"]) == 2
+    assert len(encoded[1][0][0][1]["reference_latents"]) == 2
+    assert encoded[2][0]["samples"].shape == (1, 64, 4, 4)
+
+
+async def test_shared_native_clip_routes_generated_text_back_to_same_encoder(monkeypatch):
+    """Exercise the real loader/node protocols without loading weights or generating tokens."""
+    class GeneratingEncoderSpy(EncoderSpy):
+        def __init__(self):
+            super().__init__()
+            self.generations = []
+
+        def generate(self, tokens, **kwargs):
+            self.generations.append((tokens, kwargs))
+            return [len(self.generations)]
+
+        def decode(self, token_ids):
+            tokens, _ = self.generations[token_ids[0] - 1]
+            return "<think>fixture reasoning</think>refined:" + tokens["text"]
+
+    clip = GeneratingEncoderSpy()
+    loads = []
+
+    def load_fixture(index, encoder_type, device):
+        loads.append((index, encoder_type, device))
+        return clip
+
+    monkeypatch.setattr("autocaption.nodes.encoders.load_sharded_encoder", load_fixture)
+    loaded = await schedule(ShardedTextEncoderLoader, index=["qwen3/model.safetensors.index.json"],
+                            encoder_type=["lumina2"], device=["cpu"])
+    generated = await schedule(TextGenerate, clip=loaded[0], prompt=["first scene", "second scene"],
+                               max_length=[96], sampling_mode=["off"], thinking=[False],
+                               use_default_template=[True], mtp=["off"],
+                               system_prompt=["Return descriptive prompt text."])
+    encoded = await schedule(comfy_nodes.CLIPTextEncode, clip=loaded[0], text=generated[0])
+    assert loads == [("qwen3/model.safetensors.index.json", "lumina2", "cpu")]
+    assert loaded[0] == [clip]
+    assert generated == [["refined:first scene", "refined:second scene"],
+                         ["fixture reasoning", "fixture reasoning"]]
+    assert [entry[0][1]["fixture_prompt"] for entry in encoded[0]] == generated[0]
+    assert [call["text"] for call in clip.calls] == [
+        "first scene", "second scene", "refined:first scene", "refined:second scene",
+    ]
+    for tokens, parameters in clip.generations:
+        assert tokens["options"]["system_prompt"] == "Return descriptive prompt text."
+        assert tokens["options"]["skip_template"] is False
+        assert parameters["max_length"] == 96
+        assert parameters["do_sample"] is False and parameters["mtp"] is False
+
+
+@pytest.mark.parametrize("filename", [
+    "prompt_refinement_to_image.api.json", "image_edit_refinement.api.json",
+    "reference_groups.api.json", "qwen_edit_conditioning.api.json",
+    "native_shared_encoder.api.json",
+])
+async def test_advanced_examples_validate_against_real_node_schemas(filename, package, monkeypatch, tmp_path):
+    """Validate graph wiring with a fixture filename catalog, never model loading."""
+    from pathlib import Path
+    from PIL import Image
+    import folder_paths
+    from comfy_extras.nodes_post_processing import BatchImagesNode
+    from comfy_extras.nodes_primitive import StringMultiline
+    from execution import validate_inputs, validate_prompt
+
+    for name in ["source.png", "style-reference.png", *(f"reference{i}.png" for i in range(1, 6))]:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    monkeypatch.setattr(folder_paths, "get_input_directory", lambda: str(tmp_path))
+    real_catalog = folder_paths.get_filename_list
+    catalog = {
+        "checkpoints": ["your-sd15-checkpoint.safetensors"],
+        "text_encoders": ["your-compatible-qwen-image-encoder.safetensors"],
+        "vae": ["your-qwen-image-vae.safetensors"],
+    }
+    monkeypatch.setattr(folder_paths, "get_filename_list", lambda kind: catalog.get(kind, real_catalog(kind)))
+    monkeypatch.setattr("autocaption.nodes.encoders.list_indexes",
+                        lambda: ["your-qwen3-4b/model.safetensors.index.json"])
+    extension = await package.comfy_entrypoint()
+    for node_type in [*(await extension.get_node_list()), StringFormat, StringMultiline,
+                      BatchImagesNode, TextEncodeQwenImageEditPlus, TextGenerate]:
+        monkeypatch.setitem(comfy_nodes.NODE_CLASS_MAPPINGS, node_type.define_schema().node_id, node_type)
+    graph = json.loads((Path(__file__).resolve().parents[1] / "examples" / filename).read_text())
+    valid, error, _, node_errors = await validate_prompt("example-check", graph, None)
+    assert valid, (error, node_errors)
+    # These examples are intentionally conditioning fragments; check their
+    # unconnected conditioning outputs too, since queue validation only visits sinks.
+    fragment_outputs = {
+        "qwen_edit_conditioning.api.json": ("positive", "negative"),
+        "native_shared_encoder.api.json": ("conditioning",),
+    }
+    if filename in fragment_outputs:
+        for node_id in fragment_outputs[filename]:
+            valid, errors, _ = await validate_inputs("example-check", graph, node_id, {})
+            assert valid, errors
