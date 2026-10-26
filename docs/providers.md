@@ -25,7 +25,8 @@ Set credentials in the **ComfyUI server environment**, not in workflow JSON:
 
 | Provider | Default variable |
 | --- | --- |
-| OpenAI / OpenAI-compatible | `OPENAI_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| OpenAI-compatible | `OPENAI_COMPATIBLE_API_KEY` |
 | Anthropic | `ANTHROPIC_API_KEY` |
 | LM Studio | `LM_API_TOKEN` |
 | Ollama | `OLLAMA_API_KEY` |
@@ -34,6 +35,9 @@ Model Connection accepts a different variable name. Local servers may omit
 authentication. Anthropic uses the current `Authorization: Bearer` header and
 explicit API version; OpenAI uses Bearer authentication. Credential values are
 resolved when making a request and are not included in model handles or errors.
+OpenAI/Anthropic default keys are only sent to their official origins. A custom
+endpoint using either adapter requires an explicit `api_key_env` selection.
+The compatible adapter never inherits `OPENAI_API_KEY`.
 
 ## Generation parameters
 

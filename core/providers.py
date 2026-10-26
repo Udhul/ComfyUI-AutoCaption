@@ -23,7 +23,7 @@ DEFAULT_URLS = {
 DEFAULT_KEY_ENVS = {
     "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
     "lmstudio": "LM_API_TOKEN", "ollama": "OLLAMA_API_KEY",
-    "openai_compatible": "OPENAI_API_KEY",
+    "openai_compatible": "OPENAI_COMPATIBLE_API_KEY",
 }
 ANTHROPIC_VERSION = "2026-10-21"
 RESERVED_FIELDS = {
@@ -181,6 +181,13 @@ class Provider:
         return self.provider in {"lmstudio", "ollama"}
 
     def _headers(self) -> dict[str, str]:
+        if self.provider in {"openai", "anthropic"} and not self.config.api_key_env:
+            target = urlsplit(self.base_url)
+            official = urlsplit(DEFAULT_URLS[self.provider])
+            target_origin = (target.scheme, target.hostname, target.port or (443 if target.scheme == "https" else 80))
+            official_origin = (official.scheme, official.hostname, official.port or 443)
+            if target_origin != official_origin:
+                raise ProviderError(f"For a custom {self.provider} endpoint, set api_key_env to the environment variable intended for that server. The default hosted API key is not sent to another origin.")
         env = self.config.api_key_env or DEFAULT_KEY_ENVS[self.provider]
         key = os.environ.get(env, "")
         headers = {"Content-Type": "application/json"}

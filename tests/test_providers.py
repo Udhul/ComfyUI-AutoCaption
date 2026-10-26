@@ -202,6 +202,25 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             await provider.list_models()
         self.assertEqual(transport.calls[0][2]["headers"]["Authorization"], "Bearer rotated")
 
+    async def test_compatible_server_never_inherits_hosted_openai_key(self):
+        transport = Transport({"data": []})
+        with patch.dict(os.environ, {"OPENAI_COMPATIBLE_API_KEY": ""}):
+            await Provider(ModelConfig("openai_compatible"), transport).list_models()
+        self.assertNotIn("Authorization", transport.calls[0][2]["headers"])
+
+    async def test_hosted_default_keys_are_restricted_to_official_origin(self):
+        for name in ("openai", "anthropic"):
+            transport = Transport({"data": []})
+            with self.subTest(provider=name), self.assertRaisesRegex(ProviderError, "custom.*endpoint"):
+                await Provider(ModelConfig(name, "https://custom.example/v1"), transport).list_models()
+            self.assertEqual(transport.calls, [])
+
+    async def test_custom_origin_accepts_explicit_key_environment(self):
+        transport = Transport({"data": []})
+        with patch.dict(os.environ, {"CUSTOM_PROVIDER_KEY": "custom-secret"}):
+            await Provider(ModelConfig("openai", "https://custom.example/v1", api_key_env="CUSTOM_PROVIDER_KEY"), transport).list_models()
+        self.assertEqual(transport.calls[0][2]["headers"]["Authorization"], "Bearer custom-secret")
+
     def test_error_details_redact_credentials(self):
         provider = Provider(ModelConfig("openai"))
         error = provider._error(401, {"error": {"message": "Rejected test-openai and Bearer another-secret"}})
