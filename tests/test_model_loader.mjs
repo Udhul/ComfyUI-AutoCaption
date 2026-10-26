@@ -7,8 +7,8 @@ let fetchResponse;
 globalThis.__discoveryTestApp = { registerExtension(value) { extension = value; } };
 globalThis.__discoveryTestApi = { async fetchApi(...args) { return fetchResponse(...args); } };
 const source = (await readFile(new URL("../js/model_loader.js", import.meta.url), "utf8"))
-    .replace('import { app } from "/scripts/app.js";', "const app = globalThis.__discoveryTestApp;")
-    .replace('import { api } from "/scripts/api.js";', "const api = globalThis.__discoveryTestApi;");
+    .replace('import { app } from "../../scripts/app.js";', "const app = globalThis.__discoveryTestApp;")
+    .replace('import { api } from "../../scripts/api.js";', "const api = globalThis.__discoveryTestApi;");
 await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 
 class Loader {

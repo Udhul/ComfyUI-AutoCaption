@@ -15,7 +15,7 @@ Clone into `ComfyUI/custom_nodes/ComfyUI-AutoCaption` and install
 `requirements.txt` with **ComfyUI's Python environment**. Restart ComfyUI.
 Use a [versioned release](https://github.com/Udhul/ComfyUI-AutoCaption/releases)
 for a reproducible installation; alpha, beta, and release-candidate tags are previews.
-ComfyUI **0.42.1 or newer** is the tested baseline. Only old LM Studio nodes need
+ComfyUI **0.42.1** is the tested baseline. Only old LM Studio nodes need
 the optional SDK: install `lmstudio>=1,<2` in the same environment.
 
 For a complete CPU development environment, run `scripts/setup-dev.sh`.

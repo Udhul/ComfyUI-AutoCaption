@@ -76,6 +76,12 @@ instance. See [provider residency and failures](providers.md#residency-and-failu
 
 ## Scope
 
+The V3 extension API is current; native encoder construction, patcher reloads,
+interrupt handling, and execution blockers also depend on ComfyUI internals.
+Keep the framework baseline and integration tests together when upgrading.
+Frontend modules use ComfyUI's documented relative imports so a deployment URL
+prefix is preserved. See the [JavaScript extension contract](https://docs.comfy.org/custom-nodes/js/javascript_overview).
+
 The package supports captioning, prompt preparation/refinement, datasets, and
 native encoder reuse. Autonomous tool execution, conversation persistence,
 cross-process VRAM balancing, and a general loop engine are outside its contract.

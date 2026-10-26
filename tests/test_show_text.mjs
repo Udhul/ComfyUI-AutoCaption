@@ -12,8 +12,8 @@ globalThis.__showTextWidgets = {
     },
 };
 const source = (await readFile(new URL("../js/show_text.js", import.meta.url), "utf8"))
-    .replace('import { app } from "/scripts/app.js";', "const app = globalThis.__showTextApp;")
-    .replace('import { ComfyWidgets } from "/scripts/widgets.js";', "const ComfyWidgets = globalThis.__showTextWidgets;");
+    .replace('import { app } from "../../scripts/app.js";', "const app = globalThis.__showTextApp;")
+    .replace('import { ComfyWidgets } from "../../scripts/widgets.js";', "const ComfyWidgets = globalThis.__showTextWidgets;");
 await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 
 class ShowText {
