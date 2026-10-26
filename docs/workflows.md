@@ -115,6 +115,16 @@ still leave earlier completed files.
 An entire multi-file dataset is not a transaction. Inspect saver status for
 saved/skipped results, and inspect generation status before saving fallback captions.
 
+To save only successful captions, extract `/ok` from Generate's status with
+Extract JSON Value, compare it to `true` with Text Condition, and connect that
+BOOLEAN list to **Matching Indices**. Reuse its INT output with selectors for
+captions, filenames, and images, setting each selector's `out_of_range=error`.
+One shared selection preserves row alignment, including failed middle items.
+If nothing matches, downstream saving quietly skips. The
+[successful-row example](../examples/dataset_successful.api.json) includes this
+whole graph. The same pattern filters arbitrary text criteria or other BOOLEAN
+decisions without a dataset-specific custom type.
+
 ## Annotations
 
 Draw Annotations accepts IMAGE and JSON or fenced JSON text. Examples:
@@ -156,3 +166,7 @@ Text Condition emits a standard BOOLEAN for contains/equality/prefix/regex
 matching and connects to existing routing nodes. Batch Creator (Expanding)
 combines same-type values without resizing images. Select List/Batch Item
 supports negative indices and returns a one-image batch for IMAGE selection.
+It accepts ordered index lists, including repeated indices. By default an
+out-of-range index selects the last item for existing workflows; choose `error`
+when selecting aligned data. A single IMAGE tensor is selected by frame; a list
+of tensors is selected by list entry, preserving each reference group.

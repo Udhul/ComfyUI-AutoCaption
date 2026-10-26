@@ -13,6 +13,8 @@ loaders use ComfyUI's own model management.
 
 Clone into `ComfyUI/custom_nodes/ComfyUI-AutoCaption` and install
 `requirements.txt` with **ComfyUI's Python environment**. Restart ComfyUI.
+Use a [versioned release](https://github.com/Udhul/ComfyUI-AutoCaption/releases)
+for a reproducible installation; alpha, beta, and release-candidate tags are previews.
 ComfyUI **0.42.1 or newer** is the tested baseline. Only old LM Studio nodes need
 the optional SDK: install `lmstudio>=1,<2` in the same environment.
 
@@ -42,7 +44,7 @@ remains explicit. See the [API and parameter matrix](docs/providers.md).
 | Draw Annotations | Model-generated boxes, polygons, points, or masks → IMAGE, MASK, and JSON text |
 | Text List; Extract JSON Value | Prompt batches and strict structured-output extraction into ordinary text |
 | Text Adder / Replacer / Joiner; Text Condition | Reusable text transformations and standard BOOLEAN predicates |
-| Batch Creator (Expanding); Select List/Batch Item; Show Text; Print Text | Standard-value batching, selection, preview, debugging |
+| Batch Creator (Expanding); Matching Indices; Select List/Batch Item; Show Text; Print Text | Standard-value batching, aligned subset selection, preview, debugging |
 | Load Sharded Text Encoder | Reuse compatible local Hugging Face safetensors shards as a native CLIP without creating another model file |
 
 Generate handles individual images, reference groups, or all inputs together.
@@ -59,8 +61,9 @@ the whole batch. Both are **off by default**. Set `lifecycle=managed` when load
 configuration must be applied. Hosted APIs have no model unload operation.
 
 `on_error=stop` surfaces an actionable error. `continue` preserves batch
-alignment with `fallback_text` and an explicit failed status. Review status
-before saving a dataset when using continue mode. Requests are never replayed
+alignment with `fallback_text` and an explicit failed status. Use the
+[successful-row workflow](examples/dataset_successful.api.json) to exclude failed
+captions while retaining image/filename pairing. Requests are never replayed
 automatically; a disconnected server may still finish its work.
 
 ## Guides
@@ -70,6 +73,7 @@ automatically; a disconnected server may still finish its work.
 - [Shared model files, GGUF, and native diffusion encoders](docs/encoders.md)
 - [Architecture, caching, and resource ownership](docs/architecture.md)
 - [Development and no-inference verification](docs/development.md)
+- [Stable releases, previews, and experiments](docs/releases.md)
 - [Migration from existing workflows](docs/migration.md)
 - [API workflow examples](examples/)
 

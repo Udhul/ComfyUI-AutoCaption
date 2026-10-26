@@ -38,6 +38,14 @@ resolved when making a request and are not included in model handles or errors.
 OpenAI/Anthropic default keys are only sent to their official origins. A custom
 endpoint using either adapter requires an explicit `api_key_env` selection.
 The compatible adapter never inherits `OPENAI_API_KEY`.
+Destination credentials are never inherited from `.netrc`. Environment HTTP(S)
+proxy URLs and `NO_PROXY` remain supported, including proxy credentials in a
+proxy URL.
+
+Legacy captioning and discovery also accept `LM_API_TOKEN`. Its optional stable
+LM Studio SDK 1.5 lifecycle path does not support token authentication; use modern
+REST nodes for load/unload on authenticated servers. This SDK limitation is
+[tracked by LM Studio](https://github.com/lmstudio-ai/docs/issues/203).
 
 ## Generation parameters
 
@@ -137,6 +145,8 @@ automatic unloading.
 
 HTTP 408/5xx gateway/server errors and malformed successful POST responses also
 leave completion uncertain. Continue mode skips the remaining batch in that case.
+Duplicate keys, nonfinite values, and excessively nested provider JSON are treated
+as malformed responses, not accepted as ambiguous generation results.
 Errors include safe status-specific guidance and recognized error-code advice;
 arbitrary server messages are omitted because they can echo private prompts,
 images, or credentials. Consult the provider's logs for additional diagnostics.

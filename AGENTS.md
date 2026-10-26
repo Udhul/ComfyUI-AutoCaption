@@ -40,3 +40,5 @@ connection feeding several generation nodes is useful reuse.
   ignored `work/`; never commit credentials, caches, generated models, or the
   parent framework. Report what was verified and what still requires real
   provider/GPU validation.
+- Follow [releases](docs/releases.md) for tags, prereleases, and experimental work.
+  Release artifacts must match the tested commit; never move a published tag.

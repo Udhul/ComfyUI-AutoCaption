@@ -17,6 +17,9 @@ For new workflows:
   v0 model discovery. Modern LM Studio uses native REST v1 instead of the SDK.
 - Use **Batch Creator (Expanding)** in place of fixed 2/10-input variants. Negative
   image selection now returns a one-image batch, including index `-1`.
+  Select List/Batch Item also honors a linked index list; previous versions used
+  only its first value. Its default out-of-range behavior remains selecting the
+  last item. Use strict bounds for aligned dataset columns.
 - Use **Draw Annotations** directly on generated JSON/text in place of the
   single-consumer parse/render custom connection. Legacy parsing/rendering also
   receives the annotation bug fixes.

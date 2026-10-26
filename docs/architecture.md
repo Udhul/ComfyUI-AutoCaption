@@ -24,6 +24,10 @@ single-consumer custom type survives only to load existing legacy workflows.
 Text Condition emits BOOLEAN for existing ComfyUI routing nodes instead of
 introducing another branching engine.
 
+Matching Indices turns standard BOOLEAN decisions into an INT list. Reusing those
+indices across typed selectors keeps related columns aligned; no separate
+dataset-filter object or one-purpose status node is needed.
+
 Text List emits ordinary STRING lists. Extract JSON Value handles strict JSON
 Pointer selection; native Format Text assembles reusable multi-input prompts.
 Explicit draft/critique/revision stages form an ordinary ComfyUI graph. Native
@@ -40,6 +44,9 @@ See [encoder compatibility](encoders.md) for the exact limits.
 
 ComfyUI owns ordinary graph caching. Unchanged generation inputs can reuse
 cached text; change a prompt, setting, or seed to request another execution.
+Modern and legacy generation nodes declare native non-idempotence so two separate
+nodes keep independent results even when their inputs match. This does not disable
+the same node's cache reuse across unchanged queues.
 A seed is not a promise of determinism on providers that do not support it.
 Pure nodes need no extra input hashing, especially no CPU copies of image
 batches for fingerprints. Dataset and sharded encoder loading fingerprint source file metadata;

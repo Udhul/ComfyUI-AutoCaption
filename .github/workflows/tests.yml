@@ -1,11 +1,29 @@
 name: Tests
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   cpu-integration:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    env:
+      AUTOCAPTION_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -14,4 +32,14 @@ jobs:
       - name: Test without inference
         run: scripts/test.sh
       - name: Build package
-        run: uv build --out-dir work/dist
+        if: matrix.python == '3.12'
+        run: |
+          uv build --out-dir work/dist
+          python scripts/check_release.py --dist work/dist
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
+        with:
+          name: package-${{ github.sha }}
+          path: work/dist/*
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,92 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    env:
+      AUTOCAPTION_PYTHON: ${{ matrix.python }}
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      tag_object: ${{ steps.version.outputs.tag_object }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Check release identity
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          test "$(git cat-file -t "refs/tags/$RELEASE_TAG")" = tag
+          python scripts/check_release.py --tag "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
+          echo "tag_object=$(git rev-parse "refs/tags/$RELEASE_TAG")" >> "$GITHUB_OUTPUT"
+      - name: Require stable releases to come from the default branch
+        if: steps.version.outputs.prerelease == 'false'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"
+      - name: Install CPU development environment
+        run: scripts/setup-dev.sh
+      - name: Verify without inference
+        run: scripts/test.sh
+      - name: Build and check release artifacts
+        if: matrix.python == '3.12'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          uv build --out-dir work/release
+          python scripts/check_release.py --tag "$RELEASE_TAG" --dist work/release
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
+        with:
+          name: release-${{ github.sha }}
+          path: work/release/*
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ github.sha }}
+          path: dist
+      - name: Publish the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$EXPECTED_TAG_OBJECT"
+          (cd dist && sha256sum --check SHA256SUMS)
+          flags=(--verify-tag --title "$RELEASE_TAG" --notes-from-tag)
+          if [[ "$IS_PRERELEASE" == true ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$RELEASE_TAG" dist/*.whl dist/*.tar.gz dist/SHA256SUMS "${flags[@]}"
