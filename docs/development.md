@@ -22,6 +22,13 @@ environment, and rerun setup. Keep the tested baseline
 explicit when updating it. A normal user installation keeps its existing
 GPU-capable ComfyUI environment; this script is for development.
 
+Keep the HTTP-client minimum versions in `pyproject.toml` and `requirements.txt`
+aligned with patched releases. The current floors include fixes for aiohttp's
+[response parser](https://github.com/aio-libs/aiohttp/security/advisories/GHSA-cq5v-8q36-5273)
+and [connection cleanup](https://github.com/aio-libs/aiohttp/security/advisories/GHSA-6cjc-53gc-5rqm),
+and Requests' [credential handling](https://github.com/psf/requests/security/advisories/GHSA-9hjg-9r4m-mvj7).
+These dependencies support the package's Python 3.10 minimum.
+
 ## Cloud startup
 
 Use `/workspace/ComfyUI-AutoCaption/scripts/setup-dev.sh` as the environment's
@@ -57,6 +64,10 @@ and logs belong in ignored `work/`.
 
 To launch the development UI manually: `./test-with-comfy.sh`. That starts CPU
 ComfyUI on port 8189 and does not itself queue a workflow.
+
+Versioning, stable/prerelease tags, release artifacts, and experimental branches
+are covered in [releases](releases.md). Branch CI verifies package contents as well
+as source tests; publishing is reserved for verified version tags.
 
 Actual GPU release, model quality, server-side cancellation, and every provider's
 model-specific parameter combinations require validation on the intended
