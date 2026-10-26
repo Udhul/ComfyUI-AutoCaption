@@ -1,4 +1,5 @@
 import json
+import torch
 
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
@@ -16,9 +17,7 @@ def _unwrap_single_list(value):
 def _unwrap_nested_batch(value):
     if isinstance(value, list) and len(value) == 1:
         inner = value[0]
-        if isinstance(inner, list):
-            return inner
-        if hasattr(inner, "shape") and len(inner.shape) == 4:
+        if isinstance(inner, torch.Tensor) and inner.ndim in (3, 4):
             return inner
     return value
 
@@ -28,7 +27,8 @@ def _flatten_batch_inputs(*inputs):
     for item in inputs:
         if item is None:
             continue
-        item = _unwrap_single_list(item)
+        # Only unwrap ComfyUI's execution list. CONDITIONING and custom list
+        # values inside it are complete socket objects, not another batch.
         if isinstance(item, list):
             flattened.extend(item)
         else:
@@ -103,7 +103,7 @@ class PrintText(io.ComfyNode):
 
 
 class ListItemSelector(io.ComfyNode):
-    """Select ordered items by index while preserving IMAGE batch dimensions."""
+    """Select execution-list items or tensor frames, preserving socket objects."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -121,7 +121,7 @@ class ListItemSelector(io.ComfyNode):
                     "input_data",
                     selector_template,
                     tooltip=(
-                        "The list or batch to pick from. Works with text, images, or any other batch type."
+                        "Execution list or IMAGE/MASK tensor batch. CONDITIONING lists and LATENT dictionaries stay whole; use native latent selection to pick latent samples."
                     ),
                 ),
                 io.Int.Input(
@@ -164,13 +164,13 @@ class ListItemSelector(io.ComfyNode):
             raise ValueError("Selection out_of_range must be last or error.")
         if not indices:
             return io.NodeOutput([ExecutionBlocker(None)])
-        candidate = _unwrap_nested_batch(_unwrap_single_list(input_data))
-        if hasattr(candidate, "shape") and len(candidate.shape) == 4:
+        candidate = _unwrap_nested_batch(input_data)
+        if isinstance(candidate, torch.Tensor) and candidate.ndim in (3, 4):
             count = candidate.shape[0]
             if count == 0:
-                raise ValueError("Cannot select an item from an empty image batch.")
+                raise ValueError("Cannot select an item from an empty tensor batch.")
             if policy == "error" and any(not -count <= value < count for value in indices):
-                raise ValueError(f"Selection index is outside the image batch of {count} items.")
+                raise ValueError(f"Selection index is outside the tensor batch of {count} items.")
             selected = [(value if -count <= value < count else -1) % count for value in indices]
             return io.NodeOutput([candidate[value:value + 1] for value in selected])
         if isinstance(candidate, (list, tuple)):

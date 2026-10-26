@@ -164,9 +164,21 @@ malformed or ambiguous JSON remains an error rather than becoming a prompt.
 
 Text Condition emits a standard BOOLEAN for contains/equality/prefix/regex
 matching and connects to existing routing nodes. Batch Creator (Expanding)
-combines same-type values without resizing images. Select List/Batch Item
-supports negative indices and returns a one-image batch for IMAGE selection.
+combines same-type values without resizing images. Its native expandable inputs
+grow from 1 to 50 connections. Select List/Batch Item supports negative indices
+and retains the batch axis for IMAGE and MASK selection.
 It accepts ordered index lists, including repeated indices. By default an
 out-of-range index selects the last item for existing workflows; choose `error`
 when selecting aligned data. A single IMAGE tensor is selected by frame; a list
 of tensors is selected by list entry, preserving each reference group.
+
+ComfyUI's execution list is separate from a socket value that happens to be a
+list. Batch creators and selectors preserve whole CONDITIONING values (including
+all token/metadata pairs), LATENT dictionaries, and custom list-valued objects.
+They do not unpack those objects. Use native Latent From Batch to select samples
+inside a LATENT. Text-only nodes intentionally normalize nested text lists.
+
+Show Text uses one scrollable, read-only preview, retains the full text, and
+preserves manual sizing and saved captions. Model lists refresh only on request;
+failed or stale responses retain the saved selection. For image outputs use
+native Preview Image; convert a MASK with native Convert Mask to Image first.

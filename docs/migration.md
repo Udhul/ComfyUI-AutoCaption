@@ -20,6 +20,10 @@ For new workflows:
   Select List/Batch Item also honors a linked index list; previous versions used
   only its first value. Its default out-of-range behavior remains selecting the
   last item. Use strict bounds for aligned dataset columns.
+  Batch creators and selectors now preserve list-valued socket objects such as
+  CONDITIONING instead of unpacking their internals. MASK frame selection keeps
+  its batch dimension, like IMAGE selection. Use Text List for a STRING list;
+  an extra nested list is not a generic execution-list wrapper.
 - Use **Draw Annotations** directly on generated JSON/text in place of the
   single-consumer parse/render custom connection. Legacy parsing/rendering also
   receives the annotation bug fixes.

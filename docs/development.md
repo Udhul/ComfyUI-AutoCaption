@@ -67,6 +67,19 @@ and logs belong in ignored `work/`.
 To launch the development UI manually: `./test-with-comfy.sh`. That starts CPU
 ComfyUI on port 8189 and does not itself queue a workflow.
 
+Optional real-browser check (requires installed Chromium): install `playwright`
+into a separate directory with `uv pip install --python ../runtime/venv/bin/python
+--target work/browser-deps playwright`, then run:
+
+```sh
+PYTHONPATH=work/browser-deps ../runtime/venv/bin/python scripts/check_ui.py --chromium /path/to/chromium
+```
+
+With the CPU server running, this verifies long-text scrolling/restoration,
+fixture model discovery, 50 expandable inputs, and native IMAGE/MASK previews.
+It queues only synthetic image/annotation operations, never model inference.
+The browser creates its own temporary session; it does not edit an open user tab.
+
 Versioning, stable/prerelease tags, release artifacts, and experimental branches
 are covered in [releases](releases.md). Branch CI verifies package contents as well
 as source tests; publishing is reserved for verified version tags.

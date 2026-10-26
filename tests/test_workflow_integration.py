@@ -386,3 +386,41 @@ async def test_advanced_examples_validate_against_real_node_schemas(filename, pa
         for node_id in fragment_outputs[filename]:
             valid, errors, _ = await validate_inputs("example-check", graph, node_id, {})
             assert valid, errors
+
+
+@pytest.mark.parametrize('batch_node', ['BatchCreator', 'BatchCreatorLarge', 'BatchCreatorExpanding'])
+async def test_generic_batches_preserve_native_conditioning_objects(batch_node):
+    from autocaption.nodes import utils
+    node = getattr(utils, batch_node)
+    first = [[torch.ones(1, 2, 3), {'pooled_output': torch.ones(1, 3)}]]
+    second = [[torch.zeros(1, 2, 3), {'pooled_output': torch.zeros(1, 3)}]]
+    inputs = {'inputs.input0': [first], 'inputs.input1': [second]} if batch_node == 'BatchCreatorExpanding' else {'input_1': [first], 'input_2': [second]}
+    batched = await schedule(node, **inputs)
+    assert len(batched[0]) == 2 and batched[0][0] is first and batched[0][1] is second
+    for values in (batched[0], [first]):
+        selected = await schedule(utils.ListItemSelector, input_data=values, index=[0])
+        assert selected[0][0] is first
+        conditioned = await schedule(comfy_nodes.ConditioningSetArea, conditioning=selected[0],
+                                     width=[64], height=[64], x=[0], y=[0], strength=[0.5])
+        assert conditioned[0][0][0][0] is first[0][0]
+        assert conditioned[0][0][0][1]['strength'] == 0.5
+        assert conditioned[0][0][0][1]['pooled_output'] is first[0][1]['pooled_output']
+        assert 'strength' not in first[0][1]
+
+
+async def test_selector_preserves_latent_dictionary_and_mask_batch_axes():
+    from autocaption.nodes.utils import ListItemSelector
+    latent = {'samples': torch.ones(2, 4, 3, 5), 'noise_mask': torch.zeros(1, 3, 5)}
+    selected = await schedule(ListItemSelector, input_data=[latent], index=[0])
+    assert selected[0][0] is latent
+    output = await schedule(comfy_nodes.LatentFromBatch, samples=selected[0], batch_index=[1], length=[1])
+    assert output[0][0]['samples'].shape == (1, 4, 3, 5)
+    assert output[0][0]['noise_mask'].shape == (1, 3, 5)
+    masks = torch.stack([torch.full((3, 5), value) for value in (0.0, 0.5, 1.0)])
+    selected = await schedule(ListItemSelector, input_data=[masks], index=[-1, 0])
+    assert [tuple(mask.shape) for mask in selected[0]] == [(1, 3, 5), (1, 3, 5)]
+    assert [float(mask[0, 0, 0]) for mask in selected[0]] == [1.0, 0.0]
+    from comfy_extras.nodes_mask import MaskToImage
+    images = await schedule(MaskToImage, mask=selected[0])
+    assert [tuple(image.shape) for image in images[0]] == [(1, 3, 5, 3)] * 2
+    assert [float(image[0, 0, 0, 0]) for image in images[0]] == [1.0, 0.0]
