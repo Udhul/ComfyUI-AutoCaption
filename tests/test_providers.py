@@ -1,0 +1,252 @@
+"""Provider contract tests use fixtures only: no model server or inference."""
+
+import asyncio
+import os
+import unittest
+from unittest.mock import patch
+
+from aiohttp import web
+
+from core.providers import ModelConfig, ModelInfo, Provider, ProviderError, parse_parameters
+
+
+IMAGE = "data:image/png;base64,cGl4ZWxz"
+
+
+class Transport:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def __call__(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        result = self.responses.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class ProviderContracts(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.credentials = patch.dict(os.environ, {"OPENAI_API_KEY": "test-openai", "ANTHROPIC_API_KEY": "test-anthropic"})
+        self.credentials.start()
+        self.addCleanup(self.credentials.stop)
+
+    async def test_openai_responses_images_and_reasoning(self):
+        transport = Transport({"output": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "summary"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "caption"}]},
+        ], "usage": {"output_tokens": 12}})
+        provider = Provider(ModelConfig("openai", model="gpt-6-astra"), transport)
+        result = await provider.generate("gpt-6-astra", "Describe", "Be brief", [IMAGE],
+                                         {"temperature": .7, "top_p": .9, "top_k": 40, "seed": 7, "reasoning": "high", "max_tokens": 100})
+        _, url, request = transport.calls[0]
+        self.assertTrue(url.endswith("/v1/responses"))
+        body = request["json"]
+        self.assertEqual(body["reasoning"], {"effort": "high"})
+        self.assertEqual(body["instructions"], "Be brief")
+        self.assertEqual(body["max_output_tokens"], 100)
+        self.assertEqual(body["input"][0]["content"][1]["image_url"], IMAGE)
+        self.assertFalse(body["store"])
+        self.assertFalse(set(body) & {"temperature", "top_p", "top_k", "seed"})
+        self.assertEqual((result.text, result.thinking), ("caption", "summary"))
+        self.assertEqual(len(result.warnings), 2)
+
+    async def test_openai_required_reasoning_does_not_send_none(self):
+        transport = Transport({"output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]})
+        result = await Provider(ModelConfig("openai", model="gpt-6.1-sol"), transport).generate("gpt-6.1-sol", "Hi", "", [], {"reasoning": "off", "temperature": .5})
+        body = transport.calls[-1][2]["json"]
+        self.assertNotIn("reasoning", body)
+        self.assertNotIn("temperature", body)
+        self.assertTrue(result.warnings)
+
+    async def test_openai_compatible_minimal_defaults_and_custom_base(self):
+        transport = Transport({"choices": [{"message": {"content": "caption", "reasoning_content": "thought"}}]})
+        provider = Provider(ModelConfig("openai_compatible", "http://localhost:8000/custom/v1", "local"), transport)
+        result = await provider.generate("local", "Hi", "", [], {})
+        body = transport.calls[0][2]["json"]
+        self.assertEqual(body, {"model": "local", "messages": [{"role": "user", "content": "Hi"}], "stream": False})
+        self.assertEqual(transport.calls[0][1], "http://localhost:8000/custom/v1/chat/completions")
+        self.assertEqual(result.thinking, "thought")
+
+    async def test_anthropic_current_version_and_capability_filter(self):
+        transport = Transport({"content": [{"type": "thinking", "thinking": "thought"}, {"type": "text", "text": "caption"}]})
+        provider = Provider(ModelConfig("anthropic", model="claude-current"), transport)
+        provider._models["claude-current"] = ModelInfo("claude-current", vision=True, metadata={"capabilities": {
+            "thinking": {"types": {"adaptive": {"supported": True}}}, "effort": {"max": {"supported": False}},
+        }})
+        result = await provider.generate("claude-current", "Describe", "Be brief", [IMAGE], {
+            "temperature": .5, "top_p": .9, "top_k": 3, "seed": 2, "reasoning": "max", "advanced": {"temperature": 1},
+        })
+        request = transport.calls[-1][2]
+        self.assertEqual(request["headers"]["anthropic-version"], "2026-10-21")
+        self.assertEqual(request["headers"]["Authorization"], "Bearer test-anthropic")
+        body = request["json"]
+        self.assertFalse(set(body) & {"temperature", "top_p", "top_k", "seed"})
+        self.assertEqual(body["thinking"], {"type": "adaptive"})
+        self.assertNotIn("output_config", body)
+        self.assertEqual(body["messages"][0]["content"][1]["source"], {"type": "base64", "media_type": "image/png", "data": "cGl4ZWxz"})
+        self.assertEqual((result.text, result.thinking), ("caption", "thought"))
+
+    async def test_anthropic_pagination_and_retired_filter(self):
+        transport = Transport(
+            {"data": [{"id": "first", "capabilities": {"image_input": {"supported": True}}}], "has_more": True, "last_id": "first"},
+            {"data": [{"id": "retired", "lifecycle": "retired"}, {"id": "second"}], "has_more": False},
+        )
+        models = await Provider(ModelConfig("anthropic"), transport).list_models()
+        self.assertEqual([model.id for model in models], ["first", "second"])
+        self.assertTrue(models[0].vision)
+        self.assertTrue(transport.calls[1][1].endswith("/models?after_id=first"))
+
+    async def test_anthropic_budget_validated_before_generation(self):
+        transport = Transport({"data": []})
+        provider = Provider(ModelConfig("anthropic", model="claude"), transport)
+        with self.assertRaisesRegex(ValueError, "smaller than"):
+            await provider.generate("claude", "Hi", "", [], {"thinking_budget": 1024, "max_tokens": 1024})
+        self.assertEqual(len(transport.calls), 1)
+
+    async def test_lmstudio_discovery_reuses_matching_instance(self):
+        models = {"models": [
+            {"key": "embed", "type": "embedding"},
+            {"key": "vlm", "display_name": "Vision", "type": "llm", "capabilities": {"vision": True},
+             "loaded_instances": [{"id": "vlm-2", "config": {"context_length": 8192}}]},
+        ]}
+        transport = Transport(models)
+        provider = Provider(ModelConfig("lmstudio", "http://localhost:1234/api/v1", "vlm", load_options={"context_length": 8192}), transport)
+        self.assertEqual(await provider.load(), "vlm-2")
+        self.assertEqual(transport.calls[0][1], "http://localhost:1234/api/v1/models")
+        self.assertEqual(len(transport.calls), 1)
+
+    async def test_lmstudio_load_generate_unload_exact_instance(self):
+        transport = Transport(
+            {"models": [{"key": "vlm", "type": "llm", "capabilities": {"vision": True, "reasoning": {"allowed_options": ["on", "off"]}}, "loaded_instances": []}]},
+            {"instance_id": "instance-42"},
+            {"model_instance_id": "instance-42", "output": [{"type": "reasoning", "content": "thought"}, {"type": "message", "content": "caption"}]},
+            {"instance_id": "instance-42"},
+        )
+        provider = Provider(ModelConfig("lmstudio", model="vlm", lifecycle="managed"), transport)
+        instance = await provider.load()
+        result = await provider.generate(instance, "Describe", "System", [IMAGE], {"top_k": 30, "seed": 2, "reasoning": "high"})
+        await provider.unload(result.model_id)
+        body = transport.calls[2][2]["json"]
+        self.assertEqual(body["input"][1], {"type": "image", "data_url": IMAGE})
+        self.assertEqual(body["system_prompt"], "System")
+        self.assertNotIn("reasoning", body)
+        self.assertNotIn("seed", body)
+        self.assertEqual(transport.calls[3][2]["json"], {"instance_id": "instance-42"})
+        self.assertEqual(result.text, "caption")
+        self.assertEqual(len(result.warnings), 2)
+
+    async def test_lmstudio_reloads_when_configuration_differs(self):
+        transport = Transport(
+            {"models": [{"key": "vlm", "type": "llm", "loaded_instances": [{"id": "other", "config": {"context_length": 2048}}]}]},
+            {"instance_id": "new"},
+        )
+        provider = Provider(ModelConfig("lmstudio", model="vlm", load_options={"context_length": 8192}), transport)
+        self.assertEqual(await provider.load(), "new")
+        self.assertEqual(transport.calls[1][2]["json"], {"model": "vlm", "context_length": 8192})
+
+    async def test_lmstudio_explicit_instance_never_reuses_sibling(self):
+        transport = Transport({"models": [{"key": "vlm", "type": "llm", "loaded_instances": [
+            {"id": "first", "config": {}}, {"id": "selected", "config": {}},
+        ]}]})
+        provider = Provider(ModelConfig("lmstudio", model="selected"), transport)
+        self.assertEqual(await provider.load(), "selected")
+
+    async def test_empty_native_answer_retains_instance_for_cleanup(self):
+        transport = Transport({"model_instance_id": "just-loaded", "output": []})
+        provider = Provider(ModelConfig("lmstudio", model="vlm"), transport)
+        provider._models["vlm"] = ModelInfo("vlm")
+        with self.assertRaises(ProviderError):
+            await provider.generate("vlm", "Hello", "", [])
+        self.assertEqual(provider.last_model_id, "just-loaded")
+
+    def test_config_urls_have_one_lifecycle_identity(self):
+        self.assertEqual(ModelConfig("lmstudio", "http://localhost:1234/api/v1/").base_url,
+                         ModelConfig("lmstudio", "http://localhost:1234/v1").base_url)
+        self.assertEqual(ModelConfig("ollama", "http://localhost:11434/api/").base_url,
+                         ModelConfig("ollama", "http://localhost:11434").base_url)
+
+    async def test_ollama_options_vision_and_thinking(self):
+        transport = Transport(
+            {"capabilities": ["completion", "vision", "thinking"], "thinking": {"values": ["low", "high"], "default": "low"}},
+            {"message": {"content": "caption", "thinking": "thought"}},
+            {"done": True},
+        )
+        provider = Provider(ModelConfig("ollama", model="local"), transport)
+        result = await provider.generate("local", "Describe", "System", [IMAGE], {"top_k": 10, "max_tokens": 200, "reasoning": "high", "advanced": {"options": {"num_ctx": 8192}}})
+        body = transport.calls[1][2]["json"]
+        self.assertEqual(body["options"], {"top_k": 10, "num_predict": 200, "num_ctx": 8192})
+        self.assertEqual(body["messages"][1]["images"], ["cGl4ZWxz"])
+        self.assertEqual(body["think"], "high")
+        self.assertEqual(result.thinking, "thought")
+        await provider.unload("local")
+        self.assertEqual(transport.calls[-1][2]["json"], {"model": "local", "messages": [], "stream": False, "keep_alive": 0})
+
+    async def test_vision_metadata_prevents_invalid_request(self):
+        transport = Transport({"capabilities": ["completion"]})
+        provider = Provider(ModelConfig("ollama", model="text-only"), transport)
+        with self.assertRaisesRegex(ProviderError, "does not support images"):
+            await provider.generate("text-only", "Hi", "", [IMAGE])
+        self.assertEqual(len(transport.calls), 1)
+
+    async def test_empty_answer_is_not_a_success(self):
+        provider = Provider(ModelConfig("openai_compatible", model="local"), Transport({"choices": []}))
+        with self.assertRaisesRegex(ProviderError, "no final text"):
+            await provider.generate("local", "Hi", "", [])
+
+    async def test_credentials_resolve_at_request_time(self):
+        transport = Transport({"data": []})
+        provider = Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport)
+        with patch.dict(os.environ, {"CAPTION_TEST_KEY": "rotated"}):
+            await provider.list_models()
+        self.assertEqual(transport.calls[0][2]["headers"]["Authorization"], "Bearer rotated")
+
+    def test_error_details_redact_credentials(self):
+        provider = Provider(ModelConfig("openai"))
+        error = provider._error(401, {"error": {"message": "Rejected test-openai and Bearer another-secret"}})
+        self.assertNotIn("test-openai", str(error))
+        self.assertNotIn("another-secret", str(error))
+        self.assertEqual(error.status, 401)
+
+    def test_parameter_validation_and_reserved_fields(self):
+        for value in ("[1]", '{"temperature":NaN}', {"top_p": 2}, {"top_k": 1.5},
+                      {"advanced": {"model": "other"}}, {"advanced": {"stream": True}},
+                      {"advanced": {"tools": []}}, {"unknown": 1}, {"max_tokens": 3, "max_output_tokens": 4}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_parameters(value)
+        self.assertEqual(parse_parameters('{"temperature":null,"top_k":40}'), {"top_k": 40})
+
+    def test_urls_reject_embedded_secrets(self):
+        for value in ("http://user:secret@localhost", "https://host?api_key=secret", "file:///tmp/server"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                Provider(ModelConfig("openai_compatible", value))
+
+    async def test_real_http_timeout_no_retry_and_safe_uncertain_status(self):
+        requests = []
+
+        async def slow(request):
+            requests.append(await request.json())
+            await asyncio.sleep(.15)
+            return web.json_response({"choices": [{"message": {"content": "fixture"}}]})
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", slow)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            provider = Provider(ModelConfig("openai_compatible", f"http://127.0.0.1:{port}", "fixture", timeout=.03))
+            with self.assertRaises(ProviderError) as caught:
+                await provider.generate("fixture", "test", "", [])
+            self.assertTrue(caught.exception.request_may_be_running)
+            self.assertIn("not replayed", str(caught.exception))
+            self.assertEqual(len(requests), 1)
+        finally:
+            await runner.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()
