@@ -4,7 +4,7 @@ import json
 
 import pytest
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from autocaption.nodes.structured_render import (
     DataParserLogic,
@@ -62,16 +62,16 @@ def test_invalid_geometry_is_ignored(data):
 
 
 def test_explicit_mask_and_polygon_produce_binary_union_mask():
-    records = DataParserLogic.parse({"mask": [[1, 0], [0, 0]]})
+    records = DataParserLogic.parse([
+        {"mask": [[1, 0], [0, 0]]},
+        {"polygon": [[1, 1], [6, 1], [1, 6]]},
+    ], "xyxy", "absolute")
     image, mask, metadata = RendererLogic.render(Image.new("RGB", (8, 8)), records)
     assert image.size == (8, 8)
-    assert mask.getpixel((1, 1)) == 255
-    assert mask.getpixel((6, 6)) == 0
-    assert metadata == [{"type": "mask", "label": None}]
-    records = DataParserLogic.parse({"polygon": [[1, 1], [6, 1], [1, 6]]}, "xyxy", "absolute")
-    _, mask, _ = RendererLogic.render(Image.new("RGB", (8, 8)), records)
-    assert mask.getpixel((2, 2)) == 255
-    assert mask.getpixel((6, 6)) == 0
+    expected = bytes(255 if (x < 4 and y < 4) or (x >= 1 and y >= 1 and x + y <= 7) else 0
+                     for y in range(8) for x in range(8))
+    assert mask.tobytes() == expected
+    assert [item["type"] for item in metadata] == ["mask", "polygon"]
 
 
 def test_format_and_coordinate_controls_change_exact_mask_pixels():
@@ -79,8 +79,11 @@ def test_format_and_coordinate_controls_change_exact_mask_pixels():
     xyxy = DrawAnnotations.execute(source, "[2,2,4,4]", "xyxy", "absolute")
     xywh = DrawAnnotations.execute(source, "[2,2,4,4]", "xywh", "absolute")
     normalized = DrawAnnotations.execute(source, "[0.25,0.25,0.5,0.5]", "xyxy", "normalized")
-    assert xyxy[1][0].sum().item() == 9
-    assert xywh[1][0].sum().item() == 25
+    expected_xyxy, expected_xywh = torch.zeros(1, 8, 8), torch.zeros(1, 8, 8)
+    expected_xyxy[:, 2:5, 2:5] = 1
+    expected_xywh[:, 2:7, 2:7] = 1
+    assert torch.equal(xyxy[1][0], expected_xyxy)
+    assert torch.equal(xywh[1][0], expected_xywh)
     assert torch.equal(xyxy[1][0], normalized[1][0])
     assert xyxy[0][0].shape == (1, 8, 8, 3)
     assert xyxy[1][0].shape == (1, 8, 8)
@@ -114,8 +117,10 @@ def test_draw_preserves_mixed_sizes_and_repeats_last_image():
 
 
 def test_empty_or_unrecognized_text_passes_image_with_empty_mask():
-    images, masks, metadata = DrawAnnotations.execute(torch.zeros(1, 8, 8, 3), "No objects.").result
-    assert images[0].shape == (1, 8, 8, 3)
+    source = torch.zeros(1, 8, 8, 3)
+    source[:, :, :, 0] = 1
+    images, masks, metadata = DrawAnnotations.execute(source, "No objects.").result
+    assert torch.equal(images[0], source)
     assert masks[0].sum() == 0
     assert metadata == ["[]"]
 
@@ -180,9 +185,10 @@ def test_polygons_clip_at_the_canvas_without_moving_vertices():
     assert mask.getbbox() is None and metadata == []
     crossing = {"polygon": [[-8, 2], [4, 2], [4, 10]]}
     _, mask, metadata = RendererLogic.render(Image.new("RGB", (8, 8)), DataParserLogic.parse(crossing, coord_mode_hint="absolute"))
-    expected = Image.new("L", (8, 8))
-    ImageDraw.Draw(expected).polygon([(-8, 2), (4, 2), (4, 10)], fill=255)
-    assert mask.tobytes() == expected.tobytes()
+    # The sloping edge stays left of the canvas through its bottom row.
+    # Clamping vertices before drawing instead produces a different triangle.
+    expected = bytes(255 if y >= 2 and x <= 4 else 0 for y in range(8) for x in range(8))
+    assert mask.tobytes() == expected
     assert metadata[0]["coords"] == [(-8, 2), (4, 2), (4, 10)]
 
 

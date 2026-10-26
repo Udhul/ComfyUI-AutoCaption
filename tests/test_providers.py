@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from autocaption.core.providers import ModelConfig, ModelInfo, Provider, ProviderError, parse_parameters
 
@@ -34,15 +35,8 @@ async def http_fixture(handler):
     """Exercise actual HTTP status/decoding paths on a loopback-only fixture."""
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    try:
-        port = site._server.sockets[0].getsockname()[1]
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        await runner.cleanup()
+    async with TestServer(app) as server:
+        yield str(server.make_url(""))
 
 
 class ProviderContracts(unittest.IsolatedAsyncioTestCase):
@@ -89,11 +83,15 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.thinking, "thought")
 
     async def test_anthropic_current_version_and_capability_filter(self):
-        transport = Transport({"content": [{"type": "thinking", "thinking": "thought"}, {"type": "text", "text": "caption"}]})
+        transport = Transport(
+            {"data": [{"id": "claude-current", "capabilities": {
+                "image_input": {"supported": True},
+                "thinking": {"types": {"adaptive": {"supported": True}}},
+                "effort": {"max": {"supported": False}},
+            }}], "has_more": False},
+            {"content": [{"type": "thinking", "thinking": "thought"}, {"type": "text", "text": "caption"}]},
+        )
         provider = Provider(ModelConfig("anthropic", model="claude-current"), transport)
-        provider._models["claude-current"] = ModelInfo("claude-current", vision=True, metadata={"capabilities": {
-            "thinking": {"types": {"adaptive": {"supported": True}}}, "effort": {"max": {"supported": False}},
-        }})
         result = await provider.generate("claude-current", "Describe", "Be brief", [IMAGE], {
             "temperature": .5, "top_p": .9, "top_k": 3, "seed": 2, "reasoning": "max", "advanced": {"temperature": 1},
         })
@@ -362,22 +360,26 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             await Provider(ModelConfig("openai", "https://custom.example/v1", api_key_env="CUSTOM_PROVIDER_KEY"), transport).list_models()
         self.assertEqual(transport.calls[0][2]["headers"]["Authorization"], "Bearer custom-secret")
 
-    def test_error_details_redact_credentials(self):
-        provider = Provider(ModelConfig("openai"))
-        error = provider._error(401, {"error": {"message": "Rejected test-openai and Bearer another-secret"}})
-        self.assertNotIn("test-openai", str(error))
-        self.assertNotIn("another-secret", str(error))
-        self.assertEqual(error.status, 401)
+    async def test_http_errors_expose_only_safe_status_and_recognized_code(self):
+        secret = "private prompt, test-openai, data:image/png;base64,cHJpdmF0ZQ=="
+        cases = [(401, secret, secret, "API key"),
+                 (400, secret, "context_length_exceeded", "context limit")]
+        cases += [(400, message, secret, "Check model capabilities")
+                  for message in (secret, None, 5, [secret], {"secret": secret})]
+        for status, message, code, advice in cases:
+            async def response(request):
+                return web.json_response({"error": {"message": message, "code": code, "param": secret}}, status=status)
 
-    def test_server_errors_never_echo_prompt_image_or_arbitrary_diagnostics(self):
-        provider = Provider(ModelConfig("openai"))
-        secret = "private prompt and data:image/png;base64,cHJpdmF0ZQ=="
-        error = provider._error(400, {"error": {"message": secret, "code": secret, "param": secret}})
-        self.assertNotIn(secret, str(error))
-        self.assertIn("Check model capabilities", str(error))
-        specific = provider._error(400, {"error": {"code": "context_length_exceeded", "message": secret}})
-        self.assertIn("context limit", str(specific))
-        self.assertNotIn(secret, str(specific))
+            with self.subTest(status=status, message_type=type(message).__name__):
+                async with http_fixture(response) as url:
+                    provider = Provider(ModelConfig("openai_compatible", url, "fixture"))
+                    with self.assertRaises(ProviderError) as caught:
+                        await provider.generate("fixture", "private prompt", "", [])
+                self.assertEqual(caught.exception.status, status)
+                self.assertFalse(caught.exception.request_may_be_running)
+                self.assertIn(advice, str(caught.exception))
+                for private in ("private prompt", "test-openai", "cHJpdmF0ZQ=="):
+                    self.assertNotIn(private, str(caught.exception))
 
     def test_configuration_validates_before_resource_operations(self):
         for timeout in (0, -1, True, "120", float("nan"), float("inf"), 10 ** 1000):
@@ -503,15 +505,6 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProviderError, "pagination"):
             await provider.list_models()
 
-    def test_malformed_error_details_preserve_safe_provider_error(self):
-        provider = Provider(ModelConfig("openai"))
-        for detail in (None, 5, ["test-openai"], {"secret": "test-openai"}):
-            with self.subTest(detail=detail):
-                error = provider._error(400, {"error": {"message": detail}})
-                self.assertIsInstance(error, ProviderError)
-                self.assertNotIn("test-openai", str(error))
-                self.assertIn("Check model capabilities", str(error))
-
     async def test_refused_or_unfinished_responses_are_not_caption_successes(self):
         cases = [
             ("openai", {"status": "failed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "partial"}]}]}),
@@ -563,14 +556,16 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("thinking_budget", transport.calls[0][2]["json"])
         self.assertIn("thinking_budget", result.warnings[0])
 
-    async def test_newline_credential_produces_safe_error_before_http(self):
-        transport = Transport({"data": []})
-        with patch.dict(os.environ, {"CAPTION_TEST_KEY": "private-key\n"}):
-            with self.assertRaises(ProviderError) as error:
-                await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
-        self.assertNotIn("private-key", str(error.exception))
-        self.assertIn("newline", str(error.exception))
-        self.assertEqual(transport.calls, [])
+    async def test_invalid_credentials_fail_safely_before_http(self):
+        for character, message in (("\n", "newline"), ("\x1f", "control character"),
+                                   ("\x7f", "control character"), ("\t", "control character"),
+                                   ("\u2603", "ASCII")):
+            transport = Transport({"data": []})
+            with self.subTest(character=repr(character)), patch.dict(os.environ, {"CAPTION_TEST_KEY": "private" + character + "key"}):
+                with self.assertRaisesRegex(ProviderError, message) as caught:
+                    await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
+                self.assertNotIn("private", str(caught.exception))
+                self.assertEqual(transport.calls, [])
 
     async def test_unfinished_remote_response_marks_completion_uncertain(self):
         for name, response in (
@@ -586,16 +581,20 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_http_timeout_no_retry_and_safe_uncertain_status(self):
         requests = []
+        respond = asyncio.Event()
 
         async def slow(request):
             requests.append(await request.json())
-            await asyncio.sleep(.15)
+            await respond.wait()
             return web.json_response({"choices": [{"message": {"content": "fixture"}}]})
 
         async with http_fixture(slow) as url:
-            provider = Provider(ModelConfig("openai_compatible", url, "fixture", timeout=.03))
-            with self.assertRaises(ProviderError) as caught:
-                await provider.generate("fixture", "test", "", [])
+            provider = Provider(ModelConfig("openai_compatible", url, "fixture", timeout=.2))
+            try:
+                with self.assertRaises(ProviderError) as caught:
+                    await provider.generate("fixture", "test", "", [])
+            finally:
+                respond.set()
             self.assertTrue(caught.exception.request_may_be_running)
             self.assertIn("not replayed", str(caught.exception))
             self.assertEqual(len(requests), 1)
@@ -635,22 +634,24 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(caught.exception.request_may_be_running)
                     self.assertNotIn("private prompt", str(caught.exception))
 
-    async def test_control_character_credentials_fail_safely_before_http(self):
-        for control in ("\x1f", "\x7f", "\t"):
-            transport = Transport({"data": []})
-            with self.subTest(control=repr(control)), patch.dict(os.environ, {"CAPTION_TEST_KEY": "private" + control + "key"}):
-                with self.assertRaisesRegex(ProviderError, "control character") as caught:
-                    await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
-                self.assertNotIn("private", str(caught.exception))
-                self.assertEqual(transport.calls, [])
+    async def test_http_redirect_never_forwards_credentials_or_prompt(self):
+        forwarded = []
+        answer = {"choices": [{"message": {"content": "must not be accepted"}}]}
 
-    async def test_non_ascii_credentials_fail_safely_before_http(self):
-        transport = Transport({"data": []})
-        with patch.dict(os.environ, {"CAPTION_TEST_KEY": "private\u2603key"}):
-            with self.assertRaisesRegex(ProviderError, "ASCII") as caught:
-                await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
-            self.assertNotIn("private", str(caught.exception))
-            self.assertEqual(transport.calls, [])
+        async def destination(request):
+            forwarded.append((request.headers.get("Authorization"), await request.read()))
+            return web.json_response(answer)
+
+        async with http_fixture(destination) as target:
+            async def redirect(request):
+                return web.json_response(answer, status=307, headers={"Location": target + "/redirected"})
+
+            async with http_fixture(redirect) as source:
+                provider = Provider(ModelConfig("openai_compatible", source, "fixture", "OPENAI_API_KEY"))
+                with self.assertRaises(ProviderError) as caught:
+                    await provider.generate("fixture", "private prompt", "", [])
+        self.assertEqual(caught.exception.status, 307)
+        self.assertEqual(forwarded, [])
 
     async def test_destination_netrc_cannot_supply_or_override_selected_credentials(self):
         observed = []

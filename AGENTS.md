@@ -33,7 +33,7 @@ connection feeding several generation nodes is useful reuse.
 - Keep code and docs concise. Remove dead scaffolding, stale plans, redundant
   fingerprints, and unused dependencies. Make ordinary refactors when they
   clarify the requested behavior; avoid unrelated churn and speculative knobs.
-- Use `uv` and run the checks in [development](docs/development.md). Test failure
+- Use `uv` and follow the checks and test-quality rules in [development](docs/development.md). Test failure
   paths and actual integration boundaries. Do not add tests that merely restate
   trivial implementation details.
 - Work on a branch and make coherent commits. Keep runtime artifacts under

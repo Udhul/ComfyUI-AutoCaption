@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -99,3 +100,27 @@ def test_setup_never_replaces_an_occupied_framework_path(setup_environment):
     assert result.returncode != 0
     assert "Refusing to replace" in result.stderr
     assert marker.read_text() == "user file"
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_runner_checks_python_and_propagates_test_failure(tmp_path, matching):
+    # Use the real interpreter and a failing CLI probe instead of recursively
+    # running this suite. An incompatible interpreter must stop before the probe.
+    probe = tmp_path / "pytest"
+    probe.mkdir()
+    (probe / "__init__.py").touch()
+    (probe / "__main__.py").write_text(
+        'import os\nfrom pathlib import Path\n'
+        'Path(os.environ["RUNNER_MARKER"]).touch()\nraise SystemExit(23)\n'
+    )
+    marker = tmp_path / "invoked"
+    actual = f"{sys.version_info.major}.{sys.version_info.minor}"
+    env = dict(os.environ, AUTOCAPTION_PYTHON=actual if matching else "0.0",
+               AUTOCAPTION_PYTHON_BIN=sys.executable, PYTHONPATH=str(tmp_path),
+               RUNNER_MARKER=str(marker))
+    result = subprocess.run(["bash", str(SCRIPT.with_name("test.sh"))], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == (23 if matching else 1), result.stdout + result.stderr
+    assert marker.exists() is matching
+    if not matching:
+        assert f"Requested Python 0.0, but the test environment uses {actual}" in result.stderr

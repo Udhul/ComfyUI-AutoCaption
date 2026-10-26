@@ -27,6 +27,7 @@ class Loader {
         return widget;
     }
     setDirtyCanvas() {}
+    onRemoved(reason) { this.removedFor = reason; return "removed"; }
     get(name) { return this.widgets.find((widget) => widget.name === name); }
     refresh() { return this.get("Refresh models").callback(); }
 }
@@ -82,17 +83,43 @@ test("response for old settings cannot replace current choices", async () => {
     assert.match(node.get("Model list").value, /Settings changed/);
 });
 
-test("an aborted request's late failure cannot overwrite a newer refresh", async () => {
-    let rejectOld;
-    fetchResponse = () => new Promise((resolve, reject) => { rejectOld = reject; });
-    const node = new Loader();
-    const first = node.refresh();
-    fetchResponse = async () => ({ ok: true, async json() { return { models: [{ id: "current" }] }; } });
-    await node.refresh();
-    rejectOld(new Error("late transport or decoding failure"));
-    await first;
-    assert.equal(node.get("model").value, "current");
-    assert.equal(node.get("Model list").value, "1 models available.");
+test("superseded requests cannot overwrite a newer model list", async (t) => {
+    for (const lateFailure of [false, true]) await t.test(lateFailure ? "late error" : "late success", async () => {
+        let settleOld, oldSignal;
+        fetchResponse = (url, { signal }) => new Promise((resolve, reject) => {
+            oldSignal = signal;
+            settleOld = () => lateFailure
+                ? reject(new Error("late transport or decoding failure"))
+                : resolve({ ok: true, async json() { return { models: [{ id: "stale" }] }; } });
+        });
+        const node = new Loader();
+        const first = node.refresh();
+        fetchResponse = async () => ({ ok: true, async json() { return { models: [{ id: "current" }] }; } });
+        await node.refresh();
+        assert.equal(oldSignal.aborted, true);
+        settleOld();
+        await first;
+        assert.equal(node.get("model").value, "current");
+        assert.deepEqual(node.get("model").options.values, ["current"]);
+        assert.equal(node.get("Model list").value, "1 models available.");
+    });
+});
+
+test("removing a node aborts discovery and preserves its existing removal hook", async () => {
+    let finish, signal;
+    fetchResponse = (url, options) => new Promise((resolve) => {
+        signal = options.signal;
+        finish = resolve;
+    });
+    const node = new Loader("saved");
+    const pending = node.refresh();
+    const choices = [...node.get("model").options.values];
+    assert.equal(node.onRemoved("deleted"), "removed");
+    assert.equal(node.removedFor, "deleted");
+    assert.equal(signal.aborted, true);
+    finish({ ok: true, async json() { return { models: [{ id: "late" }] }; } });
+    await pending;
+    assert.deepEqual(node.get("model").options.values, choices);
 });
 
 test("changing provider settings marks choices stale without clearing the saved model or fetching", async () => {

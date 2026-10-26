@@ -14,7 +14,7 @@ import threading
 import time
 
 import requests
-from PIL import Image
+from PIL import Image, ImageColor
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
@@ -136,7 +136,8 @@ def verify_graphs(info, session, base, provider):
     }
     result = queue(session, base, graph)
     assert result["outputs"]["show"]["text"] == ["fixture:caption:cat", "fixture:caption:dog"], result
-    assert all(json.loads(item)["ok"] for item in result["outputs"]["status"]["text"])
+    statuses = [json.loads(item) for item in result["outputs"]["status"]["text"]]
+    assert [(status["index"], status["ok"]) for status in statuses] == [(0, True), (1, True)]
     requests_sent = [body for path, body in provider.calls if path == "/v1/chat/completions"]
     assert len(requests_sent) == 2, requests_sent
     for body in requests_sent:
@@ -180,11 +181,17 @@ def verify_graphs(info, session, base, provider):
     assert provider.loaded is None and provider.loads == 3
 
 
-def payload_image_size(payload):
-    """Read fixture request pixels to verify the transmitted dimensions."""
-    url = payload["messages"][-1]["content"][1]["image_url"]["url"]
-    with Image.open(BytesIO(base64.b64decode(url.split(",", 1)[1]))) as image:
-        return image.size
+def payload_image_markers(payload):
+    """Decode every outbound frame so correct counts cannot hide wrong images."""
+    content = payload["messages"][-1]["content"]
+    assert isinstance(content, list), "Expected multimodal content with image frames"
+    markers = []
+    for part in content:
+        if part["type"] == "image_url":
+            url = part["image_url"]["url"]
+            with Image.open(BytesIO(base64.b64decode(url.split(",", 1)[1], validate=True))) as image:
+                markers.append((image.size, image.getpixel((0, 0))))
+    return markers
 
 
 def verify_refinement(info, session, base, provider):
@@ -229,11 +236,12 @@ def verify_refinement(info, session, base, provider):
     assert result["outputs"]["refined_text"]["text"] == expected, result
     calls = provider.calls[call_count:]
     assert len(calls) == 4 and all(path == "/v1/chat/completions" for path, _ in calls), calls
+    image_groups = [[((64, 64), (0, 0, 0))] * 2, [((64, 64), (0, 0, 255))] * 3]
     for index, (_, body) in enumerate(calls[:2]):
         assert body["messages"][0] == {"role": "system", "content": systems[index]}
         content = body["messages"][-1]["content"]
         assert content[0]["text"] == templates[index].replace("{prompt}", instructions[index])
-        assert sum(item["type"] == "image_url" for item in content) == index + 2
+        assert payload_image_markers(body) == image_groups[index]
         assert all(body[key] == value for key, value in parameters[index].items())
     for index, (_, body) in enumerate(calls[2:]):
         assert body["messages"][-1]["content"] == expected[index]
@@ -253,8 +261,7 @@ def verify_refinement(info, session, base, provider):
     assert len(calls) == 6, calls
     for index, (_, body) in enumerate(calls[:3]):
         assert body["messages"][0]["content"] == systems[min(index, 1)]
-        content = body["messages"][-1]["content"]
-        assert sum(item["type"] == "image_url" for item in content) == [2, 3, 3][index]
+        assert payload_image_markers(body) == [image_groups[0], image_groups[1], image_groups[1]][index]
         assert all(body[key] == value for key, value in variants[index].items())
     assert [body["messages"][-1]["content"] for _, body in calls[3:]] == expected
 
@@ -298,12 +305,14 @@ def verify_dataset(info, session, base, provider, scratch):
     assert result["outputs"]["dataset_status"]["text"] == ["saved", "saved"], result
     calls = provider.calls[call_count:]
     assert len(calls) == 2 and all(path == "/v1/chat/completions" for path, _ in calls), calls
-    assert [payload_image_size(body) for _, body in calls] == [(3, 5), (7, 2)]
-    for name, size, _ in fixtures:
+    assert [payload_image_markers(body) for _, body in calls] == [
+        [((3, 5), (255, 0, 0))], [((7, 2), (0, 0, 255))],
+    ]
+    for name, size, color in fixtures:
         image_path = output / "dataset-results" / name
         assert image_path.with_suffix(".txt").read_text(encoding="utf-8") == "fixture:caption:" + name
         with Image.open(image_path) as image:
-            assert image.size == size
+            assert image.size == size and image.getpixel((0, 0)) == ImageColor.getrgb(color)
 
     changed = inputs / "a_small.png"
     previous_stat = changed.stat()
@@ -314,9 +323,11 @@ def verify_dataset(info, session, base, provider, scratch):
     assert changed_result["outputs"]["dataset_status"]["text"] == ["saved", "saved"], changed_result
     calls = provider.calls[call_count:]
     assert len(calls) == 2, "Changing a source image must invalidate the loaded dataset and generated captions"
-    assert [payload_image_size(body) for _, body in calls] == [(4, 6), (7, 2)]
+    assert [payload_image_markers(body) for _, body in calls] == [
+        [((4, 6), (255, 255, 0))], [((7, 2), (0, 0, 255))],
+    ]
     with Image.open(output / "dataset-results" / "a_small.png") as image:
-        assert image.size == (4, 6)
+        assert image.size == (4, 6) and image.getpixel((0, 0)) == (255, 255, 0)
 
 
 def verify_successful_dataset(session, base, provider, scratch, project):
@@ -335,22 +346,30 @@ def verify_successful_dataset(session, base, provider, scratch, project):
     graph["dataset"]["inputs"]["folder"] = "filter-fixtures"
     graph["generate"]["inputs"]["prompt"] = ["dataset", 1]
     graph["save"]["inputs"]["folder"] = "filtered-results"
-    calls = len(provider.calls)
+    call_count = len(provider.calls)
     result = queue(session, base, graph)
-    assert len(provider.calls) - calls == 3
-    assert [json.loads(item)["ok"] for item in result["outputs"]["show_status"]["text"]] == [True, False, True]
+    calls = provider.calls[call_count:]
+    assert len(calls) == 3 and all(path == "/v1/chat/completions" for path, _ in calls)
+    assert [payload_image_markers(body) for _, body in calls] == [
+        [(size, ImageColor.getrgb(color))] for _, size, color in fixtures
+    ]
+    statuses = [json.loads(item) for item in result["outputs"]["show_status"]["text"]]
+    assert [(status["index"], status["ok"]) for status in statuses] == [(0, True), (1, False), (2, True)]
     assert result["outputs"]["show_saved"]["text"] == ["saved", "saved"]
     output = scratch / "output" / "filtered-results"
     assert {path.name for path in output.iterdir()} == {"a.png", "a.txt", "z.png", "z.txt"}
-    for name, size, _ in (fixtures[0], fixtures[2]):
+    for name, size, color in (fixtures[0], fixtures[2]):
         assert (output / name).with_suffix(".txt").read_text() == "fixture:" + name
         with Image.open(output / name) as image:
-            assert image.size == size
+            assert image.size == size and image.getpixel((0, 0)) == ImageColor.getrgb(color)
 
     graph["generate"]["inputs"]["prompt"] = "fixture-failure.png"
     graph["save"]["inputs"]["folder"] = "all-rejected"
+    call_count = len(provider.calls)
     result = queue(session, base, graph)
-    assert all(not json.loads(item)["ok"] for item in result["outputs"]["show_status"]["text"])
+    assert len(provider.calls) - call_count == 3
+    statuses = [json.loads(item) for item in result["outputs"]["show_status"]["text"]]
+    assert [(status["index"], status["ok"]) for status in statuses] == [(0, False), (1, False), (2, False)]
     assert "show_saved" not in result["outputs"]
     assert not (scratch / "output" / "all-rejected").exists()
 
@@ -405,7 +424,16 @@ def main():
                 else:
                     raise RuntimeError("ComfyUI did not become ready in 90 seconds")
                 ours = {key: value for key, value in info.items() if key.startswith("AutoCaption")}
-                assert len(ours) >= 20, f"Expected the extension's nodes; got {sorted(ours)}"
+                # Published IDs are a workflow-compatibility contract, not a node-count target.
+                published_ids = {"AutoCaption" + name for name in (
+                    "ModelLoader", "GenerationSettings", "Inference", "UnloadModel",
+                    "LoadDataset", "SaveDataset", "TextCondition", "JSONExtract", "TextList",
+                    "ShardedTextEncoderLoader", "DrawAnnotations", "TextAdder", "TextJoiner",
+                    "TextReplacer", "ShowText", "PrintText", "ListItemSelector", "MatchingIndices",
+                    "BatchCreatorExpanding", "LMStudioCaptioner", "BatchCreator", "BatchCreatorLarge",
+                    "ParseAnnotationText", "RenderAnnotations",
+                )}
+                assert not (published_ids - ours.keys()), f"Missing published nodes: {sorted(published_ids - ours.keys())}"
                 prompt = {
                     "1": {"class_type": "AutoCaptionTextAdder", "inputs": {
                         "text": "cat", "prefix": "a ", "postfix": "!",

@@ -43,8 +43,10 @@ def test_expanding_batch_uses_numeric_socket_order_and_flattens_lists():
 
 
 def test_legacy_nested_image_and_message_normalization():
-    batch = torch.zeros(2, 4, 4, 3)
-    assert len(lms.LMStudioCaptioner._normalize_images([[batch], (batch[:1],)])) == 3
+    batch = torch.stack((torch.zeros(4, 4, 3), torch.ones(4, 4, 3)))
+    images = lms.LMStudioCaptioner._normalize_images([[batch], (batch[:1],)])
+    assert [tuple(image.shape) for image in images] == [(4, 4, 3)] * 3
+    assert [float(image[0, 0, 0]) for image in images] == [0, 1, 0]
     assert lms.LMStudioCaptioner._normalize_messages(["a", (None, ["b"])]) == ["a", "b"]
 
 
@@ -86,6 +88,10 @@ def test_legacy_clients_are_isolated_by_endpoint_and_closed(monkeypatch):
     assert first is not lms.get_lms_client("localhost", 1235)
     lms.cleanup_lms_client()
     assert len(clients) == 2 and all(client.closed for client in clients)
+    replacement = lms.get_lms_client("localhost", 1234)
+    assert replacement is not first and not replacement.closed
+    lms.cleanup_lms_client()
+    assert replacement.closed
 
 
 def test_legacy_unload_never_loads_a_model(monkeypatch):
@@ -127,7 +133,8 @@ def test_legacy_schema_is_offline_and_preserves_saved_model_values(monkeypatch):
     def reject_network(*args, **kwargs):
         raise AssertionError("Schema construction must not contact a backend.")
 
-    monkeypatch.setattr(lms.requests, "get", reject_network)
+    monkeypatch.setattr(lms.requests.Session, "request", reject_network)
+    monkeypatch.setattr(lms, "get_lms_client", reject_network)
     schema = lms.LMStudioCaptioner.define_schema()
     assert schema.node_id == "AutoCaptionLMStudioCaptioner"
     assert schema.category == "autocaption/legacy"

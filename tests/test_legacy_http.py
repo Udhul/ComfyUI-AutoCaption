@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from aiohttp import web
+from aiohttp.test_utils import TestServer
 import pytest
 
 from autocaption.nodes.legacy import lms
@@ -15,14 +16,8 @@ from autocaption.nodes.legacy import lms
 async def http_server(handler):
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    try:
-        yield f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
-    finally:
-        await runner.cleanup()
+    async with TestServer(app) as server:
+        yield str(server.make_url(""))
 
 
 @pytest.mark.parametrize("token,expected", [("", None), ("selected-token", "Bearer selected-token")])

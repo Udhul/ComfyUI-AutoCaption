@@ -1,5 +1,7 @@
-"""Dataset pairing, safe paths, and sidecar round trips using the real Comfy API."""
+"""Dataset pairing, portable sidecar formats, and safe filesystem writes."""
 
+import csv
+import io
 import json
 import os
 
@@ -21,15 +23,15 @@ def directories(tmp_path, monkeypatch):
     return input_dir, output_dir
 
 
-def image(path, size=(5, 3), mode="RGB"):
+def image(path, size=(5, 3)):
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new(mode, size).save(path)
+    Image.new("RGB", size).save(path)
 
 
 def test_load_keeps_sizes_and_aligned_order(directories):
     input_dir, _ = directories
-    image(input_dir / "b.png", (9, 4), "RGBA")
-    image(input_dir / "a.png", (5, 3), "L")
+    Image.new("RGBA", (9, 4), (255, 128, 0, 0)).save(input_dir / "b.png")
+    Image.new("L", (5, 3), 64).save(input_dir / "a.png")
     image(input_dir / "nested" / "c.jpg")
     (input_dir / "b.txt").write_text("caption b", encoding="utf-8")
     images, names, captions = dataset.LoadDataset.execute(recursive=True).result
@@ -37,6 +39,8 @@ def test_load_keeps_sizes_and_aligned_order(directories):
     assert captions == ["", "caption b", ""]
     assert [tuple(item.shape) for item in images] == [(1, 3, 5, 3), (1, 4, 9, 3), (1, 3, 5, 3)]
     assert all(item.dtype == torch.float32 for item in images)
+    torch.testing.assert_close(images[0], torch.full((1, 3, 5, 3), 64 / 255))
+    torch.testing.assert_close(images[1][0, 0, 0], torch.tensor([1, 128 / 255, 0]))
 
 
 def test_skip_captioned_and_page_past_end(directories):
@@ -49,8 +53,12 @@ def test_skip_captioned_and_page_past_end(directories):
                for output in dataset.LoadDataset.execute(batch_size=5, batch_index=1).result)
 
 
-@pytest.mark.parametrize("caption_format", ["txt", "json", "csv"])
-def test_round_trip_sidecars_and_optional_pngs(directories, caption_format):
+@pytest.mark.parametrize("caption_format,external_sidecar", [
+    ("txt", "external\ncaption"),
+    ("json", '{"caption":"external\\ncaption","source":"manual"}'),
+    ("csv", 'caption,source\r\n"external\ncaption",manual\r\n'),
+])
+def test_sidecars_interoperate_with_external_formats(directories, caption_format, external_sidecar):
     input_dir, output_dir = directories
     caption = 'A "quoted", multiline\ncaption — 한글'
     pixels = torch.full((1, 3, 5, 3), 0.25)
@@ -60,13 +68,23 @@ def test_round_trip_sidecars_and_optional_pngs(directories, caption_format):
     ).result
     assert paths == [f"nested/sample.{caption_format}"]
     assert status == ["saved"]
+    saved = (output_dir / paths[0]).read_text(encoding="utf-8")
+    if caption_format == "json":
+        assert json.loads(saved) == {"caption": caption}
+    elif caption_format == "csv":
+        assert list(csv.reader(io.StringIO(saved))) == [["caption"], [caption]]
+    else:
+        assert saved == caption
     image_path = output_dir / "nested" / "sample.png"
-    assert image_path.is_file()
-    assert Image.open(image_path).size == (5, 3)
+    with Image.open(image_path) as exported:
+        assert exported.size == (5, 3)
+        assert exported.getpixel((0, 0)) == (64, 64, 64)
     (input_dir / "nested").mkdir()
     (input_dir / "nested" / "sample.png").write_bytes(image_path.read_bytes())
-    (input_dir / paths[0]).write_bytes((output_dir / paths[0]).read_bytes())
-    assert dataset.LoadDataset.execute(recursive=True, caption_format=caption_format).result[2] == [caption]
+    # An independently authored sidecar prevents matching writer/reader bugs
+    # from making a round-trip test pass with an incompatible file format.
+    (input_dir / paths[0]).write_text(external_sidecar, encoding="utf-8-sig")
+    assert dataset.LoadDataset.execute(recursive=True, caption_format=caption_format).result[2] == ["external\ncaption"]
     assert not list(output_dir.rglob(".autocaption-*"))
 
 
@@ -186,9 +204,13 @@ def test_file_changes_invalidate_cache(directories):
     old = caption.stat()
     caption.write_text("world", encoding="utf-8")
     os.utime(caption, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
-    assert second != dataset.LoadDataset.fingerprint_inputs()
+    third = dataset.LoadDataset.fingerprint_inputs()
+    assert second != third
     image(input_dir / "b.png")
-    assert second != dataset.LoadDataset.fingerprint_inputs()
+    fourth = dataset.LoadDataset.fingerprint_inputs()
+    assert third != fourth
+    (input_dir / "a.png").unlink()
+    assert fourth != dataset.LoadDataset.fingerprint_inputs()
 
 
 def test_invalid_sidecar_has_actionable_error(directories):

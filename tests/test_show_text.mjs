@@ -30,12 +30,15 @@ await extension.beforeRegisterNodeDef(ShowText, { name: "AutoCaptionShowText" })
 
 test("long batches use one scrollable, readonly widget", () => {
     const node = new ShowText();
-    node.onExecuted({ text: Array.from({ length: 100 }, (_, i) => `caption ${i}`) });
+    const captions = Array.from({ length: 100 }, (_, i) => `caption ${i}`);
+    node.onExecuted({ text: captions });
     assert.equal(node.widgets.length, 1);
     assert.equal(node.widgets[0].inputEl.readOnly, true);
     assert.equal(node.widgets[0].inputEl.style.overflow, "auto");
     assert.equal(node.widgets[0].serialize, false);
     assert.match(node.widgets[0].value, /\[99\]\ncaption 99/);
+    assert.deepEqual(node.widgets[0].value.match(/caption \d+/g), captions);
+    assert.deepEqual(node.properties.stored_text, captions);
     assert.deepEqual(node.size, [300, 220]);
     node.onExecuted({ text: ["replacement"] });
     assert.equal(node.widgets.length, 1);
@@ -43,11 +46,13 @@ test("long batches use one scrollable, readonly widget", () => {
 });
 
 test("saved text restores without changing the user's size", () => {
+    const original = new ShowText();
+    original.onExecuted({ text: ["multi\nline", "고양이"] });
     const node = new ShowText();
-    node.properties.stored_text = ["saved text"];
+    node.properties = JSON.parse(JSON.stringify(original.properties));
     node.size = [400, 100];
     node.onConfigure();
-    assert.equal(node.widgets[0].value, "saved text");
+    assert.equal(node.widgets[0].value, "[0]\nmulti\nline\n\n[1]\n고양이");
     assert.deepEqual(node.size, [400, 100]);
 });
 

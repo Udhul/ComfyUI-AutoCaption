@@ -4,10 +4,13 @@ The CLIP/VAE fixtures only record arguments and return tiny marker tensors.
 They do not claim that model quality, numerical conditioning, or GPU kernels were tested.
 """
 
+import base64
+from io import BytesIO
 import json
 
 import pytest
 import torch
+from PIL import Image
 
 import nodes as comfy_nodes
 from comfy_api.latest import _io, io
@@ -104,10 +107,21 @@ def connection():
     return ModelHandle(ModelConfig("lmstudio", model="fixture-model", lifecycle="managed"))
 
 
+def image_markers(urls):
+    """Decode transmitted PNGs independently of the package's image helpers."""
+    markers = []
+    for url in urls:
+        assert url.startswith("data:image/png;base64,")
+        with Image.open(BytesIO(base64.b64decode(url.split(",", 1)[1], validate=True))) as image:
+            markers.append((image.size, image.getpixel((0, 0))))
+    return markers
+
+
 async def test_caption_template_refine_and_native_text_encode_preserve_pairing(provider):
     shared = connection()
+    images = torch.stack([torch.full((8, 6, 3), value / 255) for value in (20, 200)])
     captions = await schedule(Inference, model_proxy=[shared], prompt=["first", "second"],
-                              image=[torch.zeros(2, 8, 6, 3)])
+                              image=[images])
     assert captions[0] == ["caption:first", "caption:second"]
     assembled = await schedule(StringFormat, **{
         "values.a": ["make it night"], "values.b": captions[0],
@@ -124,22 +138,36 @@ async def test_caption_template_refine_and_native_text_encode_preserve_pairing(p
     assert [entry[0][1]["fixture_prompt"] for entry in positive_conditioning[0]] == expected
     assert [entry[0][1]["fixture_prompt"] for entry in negative_conditioning[0]] == ["blur", "blur"]
     requests = [call for call in provider.calls if call["action"] == "generate"]
-    assert [len(call["images"]) for call in requests] == [1, 1, 0, 0]
+    assert [image_markers(call["images"]) for call in requests] == [
+        [((6, 8), (20, 20, 20))], [((6, 8), (200, 200, 200))], [], [],
+    ]
     assert provider.calls[-1] == {"action": "unload", "model": "fixture-instance"}
 
 
-async def test_per_batch_reference_sets_and_controls_map_to_one_prompt_each(provider):
+@pytest.mark.parametrize("mode,expected_prompts,expected_images", [
+    ("per_input", ["compare first", "compare second", "compare second", "compare second"], [[20], [40], [60], [60]]),
+    ("per_batch", ["compare first", "compare second", "compare second", "compare second"], [[20, 40], [60], [60], [60]]),
+    ("grouped", ["compare first\n\ncompare second"], [[20, 40, 60]]),
+])
+async def test_image_modes_preserve_order_and_repeat_last_controls(provider, mode, expected_prompts, expected_images):
+    grouped = mode == "grouped"
     outputs = await schedule(
         Inference, model_proxy=[connection()], prompt=["compare first", "compare second"],
-        image=[torch.zeros(2, 5, 7, 3), torch.ones(3, 4, 6, 3)],
-        inference_mode=["per_batch"], system_prompt=["system A", "system B"],
-        parameters=['{"max_tokens": 32}', '{"max_tokens": 64}'],
+        image=[torch.stack([torch.full((5, 7, 3), value / 255) for value in (20, 40)]),
+               torch.full((1, 5, 7, 3), 60 / 255)],
+        inference_mode=[mode], system_prompt=["system A"] if grouped else ["system A", "system B"],
+        parameters=['{"max_tokens": 32}'] if grouped else
+                   ['{"max_tokens": 32}', '{"max_tokens": 64}', '{"max_tokens": 96}', '{"max_tokens": 128}'],
     )
     requests = [call for call in provider.calls if call["action"] == "generate"]
-    assert outputs[0] == ["caption:compare first", "caption:compare second"]
-    assert [len(call["images"]) for call in requests] == [2, 3]
-    assert [call["system"] for call in requests] == ["system A", "system B"]
-    assert [call["parameters"]["max_tokens"] for call in requests] == [32, 64]
+    assert [call["prompt"] for call in requests] == expected_prompts
+    assert outputs[0] == ["caption:" + prompt for prompt in expected_prompts]
+    assert [image_markers(call["images"]) for call in requests] == [
+        [((7, 5), (value, value, value)) for value in group] for group in expected_images
+    ]
+    assert [call["system"] for call in requests] == (["system A"] if grouped else ["system A", "system B", "system B", "system B"])
+    assert [call["parameters"]["max_tokens"] for call in requests] == ([32] if grouped else [32, 64, 96, 128])
+    assert [(status["index"], status["ok"]) for status in map(json.loads, outputs[2])] == list(enumerate([True] * len(expected_prompts)))
 
 
 async def test_empty_dataset_branch_silently_skips_generation_and_native_encoder(provider, tmp_path, monkeypatch):
@@ -187,7 +215,9 @@ async def test_mixed_empty_dataset_pages_caption_and_save_valid_siblings(provide
         assert image.size == (7, 4) and image.getpixel((0, 0)) == (80, 80, 80)
     requests = [call for call in provider.calls if call["action"] == "generate"]
     assert [call["prompt"] for call in requests] == ["b.png", "a.png"]
-    assert all(len(call["images"]) == 1 for call in requests)
+    assert [image_markers(call["images"]) for call in requests] == [
+        [((7, 4), (80, 80, 80))], [((5, 3), (20, 20, 20))],
+    ]
 
 
 async def test_successful_caption_indices_keep_dataset_columns_aligned(provider, tmp_path, monkeypatch):

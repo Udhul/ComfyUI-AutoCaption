@@ -1,8 +1,13 @@
 """Exercise generation and memory ordering through the real V3 node classes."""
 
 import asyncio
+import base64
+from io import BytesIO
 import json
 
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
 import pytest
 import torch
 
@@ -10,7 +15,7 @@ from autocaption.core import model as resource
 from autocaption.core.images import image_data_url
 from autocaption.core.model import ModelHandle
 from autocaption.core.providers import Generation, ModelConfig, ModelInfo, ProviderError
-from autocaption.nodes.inference import Inference, request_groups
+from autocaption.nodes.inference import Inference
 from autocaption.nodes.model import ModelLoader, UnloadModel
 from autocaption.nodes.parameters import GenerationSettings
 from autocaption.nodes.logic import TextCondition
@@ -99,12 +104,34 @@ async def test_continue_failure_keeps_dataset_alignment_and_unloads(backend):
     assert backend.events[-1] == ("unload", "instance")
 
 
-async def test_uncertain_failure_does_not_retry_or_race_unload(backend):
-    backend.failure = ProviderError("timeout", request_may_be_running=True)
-    result = await Inference.execute(handle(), ["one", "two"], on_error="continue", unload_after_execution=True)
-    assert len([event for event in backend.events if isinstance(event, tuple) and event[0] == "generate"]) == 1
-    assert not any(isinstance(event, tuple) and event[0] == "unload" for event in backend.events)
-    assert "Skipped" in json.loads(result.result[2][1])["error"]
+@pytest.mark.parametrize("status,body", [(502, '{"error":"private prompt"}'), (200, "invalid JSON")])
+async def test_uncertain_http_failure_does_not_retry_or_race_unload(status, body):
+    requests = []
+
+    async def respond(request):
+        payload = await request.json() if request.method == "POST" else None
+        requests.append((request.method, request.path, payload))
+        if request.path == "/api/v1/models":
+            return web.json_response({"models": [{"key": "test", "type": "llm", "loaded_instances": []}]})
+        if request.path == "/api/v1/models/load":
+            return web.json_response({"instance_id": "owned-instance"})
+        return web.Response(status=status, text=body)
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", respond)
+    async with TestServer(app) as server:
+        result = await Inference.execute(handle(base_url=str(server.make_url(""))), ["private prompt", "two"],
+                                         on_error="continue", fallback_text="FAILED", unload_after_execution=True)
+    assert [(method, path) for method, path, _ in requests] == [
+        ("GET", "/api/v1/models"), ("POST", "/api/v1/models/load"), ("POST", "/api/v1/chat"),
+    ]
+    assert requests[-1][2]["model"] == "owned-instance"
+    assert result.result[:2] == (["FAILED", "FAILED"], ["", ""])
+    statuses = [json.loads(value) for value in result.result[2]]
+    assert [item["ok"] for item in statuses] == [False, False]
+    assert "Skipped" in statuses[1]["error"]
+    assert all("automatic unload was skipped" in " ".join(item["warnings"]) for item in statuses)
+    assert "private prompt" not in " ".join(result.result[2])
 
 
 async def test_stop_failure_preserves_error_and_unloads(backend):
@@ -144,12 +171,6 @@ async def test_manual_unload_refuses_ambiguous_siblings(backend):
     result = await UnloadModel.execute([handle()], ["caption"])
     assert not backend.events
     assert "Multiple instances" in result.result[1]
-
-
-async def test_endpoint_aliases_share_resource_lock():
-    first = handle(base_url="http://localhost:1234/")
-    second = handle(base_url="http://localhost:1234/api/v1")
-    assert resource.endpoint_lock(first.config) is resource.endpoint_lock(second.config)
 
 
 async def test_interrupt_closes_pending_request_before_return(monkeypatch):
@@ -211,13 +232,17 @@ def test_settings_defaults_do_not_override_provider():
         GenerationSettings.execute(advanced='{"model":"other"}')
 
 
-def test_batch_groups_repeat_last_and_group_images():
-    assert request_groups(["a", "b", "c"], [1, 2], "per_input") == [("a", [1]), ("b", [2]), ("c", [2])]
-    assert request_groups(["a", "b"], [1, 2], "grouped") == [("a\n\nb", [1, 2])]
-
-
 def test_image_conversion_handles_noncontiguous_and_rejects_nonfinite():
-    assert image_data_url(torch.zeros(4, 5, 3).transpose(0, 1)).startswith("data:image/png;base64,")
+    pixels = torch.tensor([[[1., 0., .5], [0., .25, 1.], [-1., 2., 0.]],
+                           [[.25, .5, .75], [1., 1., 1.], [0., 0., 0.]]]).transpose(0, 1)
+    assert not pixels.is_contiguous()
+    header, encoded = image_data_url(pixels).split(",", 1)
+    assert header == "data:image/png;base64"
+    with Image.open(BytesIO(base64.b64decode(encoded))) as image:
+        assert (image.format, image.mode, image.size) == ("PNG", "RGB", (2, 3))
+        assert [image.getpixel((x, y)) for y in range(3) for x in range(2)] == [
+            (255, 0, 128), (64, 128, 191), (0, 64, 255), (255, 255, 255), (0, 255, 0), (0, 0, 0),
+        ]
     with pytest.raises(ValueError, match="NaN"):
         image_data_url(torch.full((4, 5, 3), float("nan")))
 
@@ -378,7 +403,8 @@ async def test_ollama_completed_request_failure_still_unloads_the_used_model(bac
     assert backend.events == [("unload", "test")]
 
 
-async def test_same_endpoint_keeps_whole_batches_and_cleanup_serialized(backend, monkeypatch):
+@pytest.mark.parametrize("second_url", ["http://localhost:1234/v1", "http://localhost:1234/api/v1/"])
+async def test_endpoint_aliases_keep_whole_batches_and_cleanup_serialized(backend, monkeypatch, second_url):
     started, release = asyncio.Event(), asyncio.Event()
     generate = backend.generate
 
@@ -389,9 +415,11 @@ async def test_same_endpoint_keeps_whole_batches_and_cleanup_serialized(backend,
         return await generate(self, model_id, prompt, *args)
 
     monkeypatch.setattr(backend, "generate", paused)
-    first = asyncio.create_task(Inference.execute(handle(), ["first", "first-next"], unload_after_execution=True))
+    first = asyncio.create_task(Inference.execute(handle(base_url="http://localhost:1234/v1"),
+                                                 ["first", "first-next"], unload_after_execution=True))
     await asyncio.wait_for(started.wait(), 1)
-    second = asyncio.create_task(Inference.execute(handle(), ["second", "second-next"], unload_after_execution=True))
+    second = asyncio.create_task(Inference.execute(handle(base_url=second_url), ["second", "second-next"],
+                                                  unload_after_execution=True))
     try:
         # Exceed a lock polling interval: contention must wait, not fail or load.
         await asyncio.sleep(0.15)

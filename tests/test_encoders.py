@@ -4,6 +4,7 @@ import gc
 import hashlib
 import json
 import os
+import socket
 from types import SimpleNamespace
 import weakref
 
@@ -42,19 +43,25 @@ def checkpoint(root, tensors=None, name="encoder"):
     return index.relative_to(root).as_posix(), index
 
 
-def test_assemble_real_safetensors_and_detect_native_qwen3(roots):
-    name, index = checkpoint(roots)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_assemble_real_safetensors_and_detect_native_qwen3(roots, dtype):
+    name, index = checkpoint(roots, [
+        {"model.layers.0.post_attention_layernorm.weight": torch.zeros(2560, dtype=dtype)},
+        {"model.layers.0.self_attn.q_norm.weight": torch.ones(128, dtype=dtype)},
+    ])
     original_files = {path: path.read_bytes() for path in index.parent.iterdir()}
     merged = encoders.load_sharded_state_dict(name)
     assert sd.detect_te_model(merged) is sd.TEModel.QWEN3_4B
-    assert merged["model.layers.0.post_attention_layernorm.weight"].shape == (2560,)
+    assert set(merged) == {"model.layers.0.post_attention_layernorm.weight", "model.layers.0.self_attn.q_norm.weight"}
+    torch.testing.assert_close(merged["model.layers.0.post_attention_layernorm.weight"], torch.zeros(2560, dtype=dtype))
+    torch.testing.assert_close(merged["model.layers.0.self_attn.q_norm.weight"], torch.ones(128, dtype=dtype))
     assert {path: path.read_bytes() for path in index.parent.iterdir()} == original_files
     assert encoders.list_indexes() == [name]
 
 
 @pytest.mark.parametrize("encoder_type", ["flux2", "lumina2"])
 def test_native_constructor_receives_one_encoder_and_reload_factory(roots, monkeypatch, encoder_type):
-    name, _ = checkpoint(roots)
+    name, index = checkpoint(roots)
     calls = []
 
     def construct(target, **kwargs):
@@ -75,9 +82,14 @@ def test_native_constructor_receives_one_encoder_and_reload_factory(roots, monke
     assert arguments["model_options"]["offload_device"] == torch.device("cpu")
     factory, arguments = clip.patcher.cached_patcher_init
     assert arguments == (name, encoder_type, "cpu")
+    # Reloading must re-read the shared source, not reuse retained tensor state.
+    save_file({"model.layers.0.self_attn.q_norm.weight": torch.full((128,), 3.0)},
+              next(index.parent.glob("*00002*.safetensors")))
     reloaded = factory(*arguments, disable_dynamic=True)
     assert reloaded.cached_patcher_init[0] is encoders.reload_sharded_patcher
     assert calls[1][1]["disable_dynamic"] is True
+    torch.testing.assert_close(calls[1][1]["state_dict"][0]["model.layers.0.self_attn.q_norm.weight"],
+                               torch.full((128,), 3.0))
 
 
 def test_index_and_shard_changes_invalidate_cache(roots):
@@ -361,7 +373,7 @@ def test_incomplete_but_internally_consistent_snapshot_never_allocates_real_enco
         return actual(*args, **kwargs)
 
     monkeypatch.setattr(sd, "CLIP", construct)
-    with pytest.raises(ValueError, match="396 missing tensors"):
+    with pytest.raises(ValueError, match="checkpoint is incomplete.*missing tensors"):
         encoders.load_sharded_encoder(name, "lumina2")
 
 
@@ -378,8 +390,13 @@ def test_openclip_shards_reach_native_completeness_check(roots, monkeypatch):
         encoders.load_sharded_encoder(name, "stable_diffusion")
 
 
-def test_schema_is_offline_standard_clip_and_lists_native_families(roots):
+def test_schema_is_offline_standard_clip_and_lists_native_families(roots, monkeypatch):
     name, _ = checkpoint(roots)
+    def forbidden(*args, **kwargs):
+        pytest.fail("Schema discovery must not access the network or read model weights.")
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(encoders, "safe_open", forbidden)
+    monkeypatch.setattr(utils, "load_torch_file", forbidden)
     schema = ShardedTextEncoderLoader.define_schema()
     assert schema.outputs[0].io_type == "CLIP"
     assert schema.inputs[0].options == [name]

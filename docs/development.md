@@ -16,7 +16,9 @@ model weights and performs no inference.
 
 Overrides: `AUTOCAPTION_RUNTIME_DIR`, `COMFYUI_PATH`, `COMFYUI_REF`,
 `AUTOCAPTION_VENV`, `AUTOCAPTION_PYTHON` (default 3.12), and
-`AUTOCAPTION_PYTHON_BIN` for tests. To test a newer framework, set
+`AUTOCAPTION_PYTHON_BIN` for tests. `AUTOCAPTION_PYTHON` is a major.minor version;
+the test runner rejects an existing environment using a different version. Use a
+separate `AUTOCAPTION_VENV` when changing Python versions. To test a newer framework, set
 `COMFYUI_REF` to its tag or exact commit, for a fresh checkout or an existing
 environment, and rerun setup. Keep the tested baseline
 explicit when updating it. A normal user installation keeps its existing
@@ -68,6 +70,12 @@ ComfyUI on port 8189 and does not itself queue a workflow.
 Versioning, stable/prerelease tags, release artifacts, and experimental branches
 are covered in [releases](releases.md). Branch CI verifies package contents as well
 as source tests; publishing is reserved for verified version tags.
+
+Test observable behavior against independent expected files, pixels, requests,
+and outputs. Use distinct inputs to expose batch ordering mistakes. Do not build
+expected results with the production helper being tested. For a strengthened
+regression test, temporarily introduce the relevant fault in an isolated copy
+and check that the test fails; keep those probes out of the normal suite.
 
 Actual GPU release, model quality, server-side cancellation, and every provider's
 model-specific parameter combinations require validation on the intended

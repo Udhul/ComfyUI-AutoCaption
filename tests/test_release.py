@@ -15,14 +15,24 @@ spec = importlib.util.spec_from_file_location("check_release", Path(__file__).re
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
+# An independent fixture manifest: do not ask the checker which files to put in
+# the archives it will verify. Missing-file cases below exercise that contract.
+RUNTIME_FILES = (
+    "__init__.py", "lms_config.ini", "core/__init__.py", "core/nested/helper.py",
+    "nodes/__init__.py", "js/frontend.js",
+)
+SOURCE_FILES = RUNTIME_FILES + (
+    "AGENTS.md", "README.md", "requirements.txt", "MANIFEST.in", "test-with-comfy.sh",
+    "pyproject.toml", "examples/extra_model_paths.yaml.example", "docs/releases.md",
+    "scripts/check.py", "tests/test_fixture.py",
+)
+
 
 @pytest.fixture
 def project(tmp_path):
     root = tmp_path / "project"
     root.mkdir()
-    for path in ("AGENTS.md", "README.md", "requirements.txt", "MANIFEST.in", "test-with-comfy.sh",
-                 "__init__.py", "lms_config.ini", "core/__init__.py", "nodes/__init__.py", "js/frontend.js",
-                 "examples/extra_model_paths.yaml.example", "docs/releases.md", "tests/test_fixture.py"):
+    for path in SOURCE_FILES:
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("fixture\n")
@@ -30,18 +40,27 @@ def project(tmp_path):
     return root
 
 
-def archives(project, dist, *, wheel_version="2.2.0rc1", source_extra=None, stale_wheel=False):
+def archives(project, dist, *, wheel_version="2.2.0rc1", source_extra=None,
+             stale_wheel=False, omit=None, stale_source=False):
     dist.mkdir()
     stem = "comfyui_autocaption-2.2.0rc1"
-    runtime, sources = release.source_files(project)
     with zipfile.ZipFile(dist / f"{stem}-py3-none-any.whl", "w") as archive:
-        for path in runtime:
-            archive.writestr("comfyui_autocaption/" + path.as_posix(),
-                             b"stale" if stale_wheel and path.name == "frontend.js" else (project / path).read_bytes())
+        for path in RUNTIME_FILES:
+            if path != omit:
+                archive.writestr("comfyui_autocaption/" + path,
+                                 b"stale" if stale_wheel and path == "js/frontend.js" else (project / path).read_bytes())
         archive.writestr(f"{stem}.dist-info/METADATA", f"Name: comfyui-autocaption\nVersion: {wheel_version}\n")
     with tarfile.open(dist / f"{stem}.tar.gz", "w:gz") as archive:
-        for path in sources:
-            archive.add(project / path, arcname=f"{stem}/{path.as_posix()}")
+        directory = tarfile.TarInfo(stem + "/")
+        directory.type = tarfile.DIRTYPE
+        archive.addfile(directory)
+        for path in SOURCE_FILES:
+            if path == omit:
+                continue
+            data = b"stale" if stale_source and path == "docs/releases.md" else (project / path).read_bytes()
+            member = tarfile.TarInfo(f"{stem}/{path}")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
         metadata = b"Name: comfyui-autocaption\nVersion: 2.2.0rc1\n"
         member = tarfile.TarInfo(f"{stem}/PKG-INFO")
         member.size = len(metadata)
@@ -87,10 +106,18 @@ def test_matching_artifacts_generate_verifiable_checksums(project, tmp_path):
 @pytest.mark.parametrize("options,match", [
     ({"wheel_version": "2.2.0"}, "metadata"),
     ({"stale_wheel": True}, "stale content"),
+    ({"stale_source": True}, "stale content"),
+    ({"omit": "core/nested/helper.py"}, "runtime files"),
+    ({"omit": "js/frontend.js"}, "runtime files"),
+    ({"omit": "docs/releases.md"}, "missing"),
+    ({"omit": "examples/extra_model_paths.yaml.example"}, "missing"),
+    ({"omit": "scripts/check.py"}, "missing"),
+    ({"omit": "tests/test_fixture.py"}, "missing"),
     ({"source_extra": ".env.production"}, "private files"),
     ({"source_extra": "../escaped"}, "unsafe path"),
     ({"source_extra": "./README.md"}, "unsafe path"),
     ({"source_extra": "docs//releases.md"}, "unsafe path"),
+    ({"source_extra": "docs//"}, "unsafe path"),
     ({"source_extra": "C:/private.txt"}, "unsafe path"),
     ({"source_extra": "CORE/__init__.py"}, "collide"),
     ({"source_extra": "core/__init__.py."}, "unsafe path"),
@@ -102,12 +129,6 @@ def test_invalid_artifacts_never_receive_checksums(project, tmp_path, options, m
     with pytest.raises(ValueError, match=match):
         release.verify_archives(project, dist, release.release_info(project))
     assert not (dist / "SHA256SUMS").exists()
-
-
-def test_archive_directories_allow_one_trailing_slash_only():
-    assert release._names(["package/", "package/docs/", "package/docs/readme.md"])
-    with pytest.raises(ValueError, match="unsafe path"):
-        release._names(["package/docs//"])
 
 
 def test_old_versions_cannot_be_uploaded_from_mixed_dist_directory(project, tmp_path):
