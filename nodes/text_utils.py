@@ -1,14 +1,20 @@
 from comfy_api.latest import io
-from .cache_utils import hash_inputs
 
 
 def _normalize_list(value):
-    if isinstance(value, list) and len(value) == 1:
-        inner = value[0]
-        if isinstance(inner, (list, tuple)):
-            return inner
-    return value if isinstance(value, list) else [value]
+    """Flatten text lists while preserving order and ignoring absent inputs."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _normalize_list(item)]
+    return [str(value)]
 
+
+def _scalar(value, default=""):
+    """Read a widget value from ComfyUI's list-input wrapper."""
+    if isinstance(value, (list, tuple)):
+        return value[0] if value else default
+    return default if value is None else value
 
 
 class TextAdder(io.ComfyNode):
@@ -34,15 +40,11 @@ class TextAdder(io.ComfyNode):
 
     @classmethod
     def execute(cls, text, prefix, postfix) -> io.NodeOutput:
-        prefix_value = prefix[0] if isinstance(prefix, list) else prefix
-        postfix_value = postfix[0] if isinstance(postfix, list) else postfix
+        prefix_value = _scalar(prefix)
+        postfix_value = _scalar(postfix)
         items = _normalize_list(text)
         result = [f"{prefix_value}{item}{postfix_value}" for item in items]
         return io.NodeOutput(result)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("text"), kwargs.get("prefix"), kwargs.get("postfix"))
 
 
 class TextReplacer(io.ComfyNode):
@@ -68,15 +70,11 @@ class TextReplacer(io.ComfyNode):
 
     @classmethod
     def execute(cls, text, find, replace) -> io.NodeOutput:
-        find_value = find[0] if isinstance(find, list) else find
-        replace_value = replace[0] if isinstance(replace, list) else replace
+        find_value = _scalar(find)
+        replace_value = _scalar(replace)
         items = _normalize_list(text)
         result = [item.replace(find_value, replace_value) for item in items]
         return io.NodeOutput(result)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("text"), kwargs.get("find"), kwargs.get("replace"))
 
 
 class ShowText(io.ComfyNode):
@@ -109,20 +107,7 @@ class ShowText(io.ComfyNode):
 
     @classmethod
     def execute(cls, text) -> io.NodeOutput:
-        # Normalize input into a flat list of strings
-        text_items = []
-        for item in _normalize_list(text):
-            if isinstance(item, list):
-                text_items.extend(item)
-            else:
-                text_items.append(str(item))
-
-        # Send to UI
-        return io.NodeOutput(ui={"text": text_items})
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("text"))
+        return io.NodeOutput(ui={"text": _normalize_list(text)})
 
 
 class TextJoiner(io.ComfyNode):
@@ -152,16 +137,6 @@ class TextJoiner(io.ComfyNode):
 
     @classmethod
     def execute(cls, texts, separator) -> io.NodeOutput:
-        sep_value = separator[0] if isinstance(separator, list) else separator
-        items = []
-        for item in _normalize_list(texts):
-            if isinstance(item, list):
-                items.extend(item)
-            else:
-                items.append(item)
-        joined = sep_value.join(items)
+        sep_value = _scalar(separator)
+        joined = sep_value.join(_normalize_list(texts))
         return io.NodeOutput(joined)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("texts"), kwargs.get("separator"))

@@ -1,0 +1,17 @@
+name: Tests
+on: [push, pull_request]
+
+jobs:
+  cpu-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install ComfyUI and CPU development dependencies
+        run: scripts/setup-dev.sh
+      - name: Test without inference
+        run: scripts/test.sh
+      - name: Build package
+        run: uv build --out-dir work/dist

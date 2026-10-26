@@ -1,61 +1,62 @@
-import base64
 import configparser
 import logging
 import os
 import threading
 from contextlib import contextmanager
-from io import BytesIO
 import re
 import atexit
 
-import numpy as np
-from PIL import Image
 import comfy.model_management as model_management
 import comfy.utils as comfy_utils
 import requests
 
 from comfy_api.latest import io
-from .cache_utils import hash_inputs
+from ...core.images import image_data_url, image_items
 
 logger = logging.getLogger(__name__)
 
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lms_config.ini")
-_LMS_CLIENT_INSTANCE = None
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lms_config.ini")
+_LMS_CLIENTS = {}
+_LMS_CLIENT_LOCK = threading.RLock()
 
 @contextmanager
 def silence_lms_logs(level=logging.CRITICAL):
-    previous_level = logging.root.manager.disable
+    """Temporarily limit SDK logging without disabling ComfyUI's logs."""
+    sdk_logger = logging.getLogger("lmstudio")
+    previous_level = sdk_logger.level
     try:
-        logging.disable(level)
+        sdk_logger.setLevel(level)
         yield
     finally:
-        logging.disable(previous_level)
+        sdk_logger.setLevel(previous_level)
 
 
 def _get_base_url(host: str, port: int | str) -> str:
+    """Build the legacy LM Studio REST endpoint."""
     return f"http://{host}:{port}/api/v0"
 
 
 def get_lms_client(host: str, port: int):
-    global _LMS_CLIENT_INSTANCE
-    if _LMS_CLIENT_INSTANCE is None:
-        from lmstudio import Client
-        with silence_lms_logs():
-            _LMS_CLIENT_INSTANCE = Client(api_host=f"{host}:{port}")
-    return _LMS_CLIENT_INSTANCE
+    """Reuse an SDK client only for the endpoint it was created for."""
+    endpoint = (host, int(port))
+    with _LMS_CLIENT_LOCK:
+        if endpoint not in _LMS_CLIENTS:
+            from lmstudio import Client
+            with silence_lms_logs():
+                _LMS_CLIENTS[endpoint] = Client(api_host=f"{host}:{port}")
+        return _LMS_CLIENTS[endpoint]
 
 
 def cleanup_lms_client():
-    """Close the global LM Studio client on shutdown."""
-    global _LMS_CLIENT_INSTANCE
-    if _LMS_CLIENT_INSTANCE is None:
-        return
-    try:
-        with silence_lms_logs():
-            _LMS_CLIENT_INSTANCE.close()
-    except Exception:
-        pass
-    _LMS_CLIENT_INSTANCE = None
+    """Close all cached SDK clients on shutdown."""
+    with _LMS_CLIENT_LOCK:
+        clients = list(_LMS_CLIENTS.values())
+        _LMS_CLIENTS.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 atexit.register(cleanup_lms_client)
@@ -71,7 +72,10 @@ def get_config_settings() -> dict:
             return {"host": "127.0.0.1", "port": 1234}
     section = config["LMStudio"] if config.has_section("LMStudio") else {}
     host = section.get("host", "127.0.0.1")
-    port = section.get("port", 1234)
+    try:
+        port = int(section.get("port", 1234))
+    except (TypeError, ValueError):
+        port = 1234
     return {"host": host, "port": port}
 
 
@@ -93,31 +97,6 @@ NO_CONNECTION_OPTION = "Start LM Studio Server & Refresh"
 NO_MODELS_OPTION = "No LLM or VLM Models Found"
 INFERENCE_MODES = ["per_input", "grouped"]
 
-
-def get_available_models(host: str = "127.0.0.1", port: str | int = 1234) -> list[str]:
-    """Get available models with type/state info."""
-    try:
-        base_url = _get_base_url(host, port)
-        response = requests.get(f"{base_url}/models", timeout=5)
-        response.raise_for_status()
-        payload = response.json()
-        models = payload.get("data", payload if isinstance(payload, list) else [])
-        options = []
-        for model in models:
-            model_id = model.get("id")
-            if not model_id:
-                continue
-            model_type = (model.get("type") or model.get("model_type") or "").lower()
-            if model_type not in {"llm", "vlm"}:
-                continue
-            state = model.get("state")
-            options.append(_format_model_option(model_id, model_type, state))
-        if not options:
-            return [NO_MODELS_OPTION]
-        return options
-    except Exception as exc:
-        logger.error("LM Studio connection error on port %s: %s", port, exc)
-        return [NO_CONNECTION_OPTION]
 
 def _coerce_scalar(value):
     if isinstance(value, (list, tuple)):
@@ -143,12 +122,13 @@ class LMStudioCaptioner(io.ComfyNode):
         settings = get_config_settings()
         current_host = settings["host"]
         current_port = settings["port"]
-        models = get_available_models(host=current_host, port=current_port)
+        # Model discovery is explicit in the frontend; registration stays offline.
+        models = [NO_CONNECTION_OPTION]
         default_model = models[-1] if models else ""
         return io.Schema(
             node_id="AutoCaptionLMStudioCaptioner",
             display_name="LMStudio Captioner (Legacy)",
-            category="autocaption",
+            category="autocaption/legacy",
             description=(
                 "Captions images using (Vision) Language Models (VLM/LLM) via LM Studio. "
                 "Supports text-only prompts, per-image batching, or grouped image inference."
@@ -241,12 +221,6 @@ class LMStudioCaptioner(io.ComfyNode):
             hidden=[io.Hidden.unique_id],
             is_input_list=True,
         )
-
-    @staticmethod
-    def tensor_to_pil(image_tensor):
-        i = 255.0 * image_tensor.cpu().numpy()
-        i = np.clip(i, 0, 255).astype(np.uint8)
-        return Image.fromarray(i)
 
     @classmethod
     def validate_inputs(
@@ -345,7 +319,6 @@ class LMStudioCaptioner(io.ComfyNode):
         if not images and not any(text.strip() for text in messages):
             raise RuntimeError("Provide at least one non-empty message or an image.")
             
-        keep_model_in_ram = True # Keep lms model in system RAM when offloading from VRAM
         request_groups = cls._build_request_groups(
             images,
             messages,
@@ -369,8 +342,7 @@ class LMStudioCaptioner(io.ComfyNode):
                             "model": model_name,
                             "messages": messages_payload,
                             "temperature": temperature,
-                            "seed": seed,
-                            "keepModelInMemory": keep_model_in_ram
+                            "seed": seed
                         }
 
                         response = cls._post_with_interrupt(
@@ -386,12 +358,14 @@ class LMStudioCaptioner(io.ComfyNode):
                         data = response.json()
 
                         # Safely navigate to the message object
-                        message = data.get("choices", [{}])[0].get("message", {})
+                        choices = data.get("choices") or []
+                        if not choices:
+                            raise RuntimeError("LM Studio returned no choices.")
+                        message = choices[0].get("message") or {}
 
                         # Prefer native 'reasoning_content' separation (enabled in LM Studio settings)
                         if "reasoning_content" in message:
                             content = message.get("content", "")
-                            print("-------FOUND REASONING CONTENT")
                         else:
                             # Fallback for models that bake <think> tags into the main content
                             raw_content = message.get("content", "")
@@ -430,29 +404,16 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def _post_with_interrupt(cls, url: str, payload: dict):
-        result = {"response": None, "error": None}
+        """Finish a bounded legacy request before allowing cleanup to unload its model.
 
-        def run_request():
-            try:
-                result["response"] = requests.post(
-                    url,
-                    json=payload,
-                    timeout=120,
-                )
-            except Exception as exc:
-                result["error"] = exc
-
-        thread = threading.Thread(target=run_request, daemon=True)
-        thread.start()
-
-        while thread.is_alive():
-            if model_management.processing_interrupted():
-                return None
-            thread.join(0.1)
-
-        if result["error"]:
-            raise result["error"]
-        return result["response"]
+        A detached request thread would continue generation after cancellation and
+        race the finally block's unload. Modern nodes use a cancellable transport;
+        this compatibility path observes cancellation before and after the request.
+        """
+        model_management.throw_exception_if_processing_interrupted()
+        response = requests.post(url, json=payload, timeout=(10, 120))
+        model_management.throw_exception_if_processing_interrupted()
+        return response
 
     @classmethod
     def _build_messages(cls, message: str, image_group):
@@ -469,29 +430,13 @@ class LMStudioCaptioner(io.ComfyNode):
 
     @classmethod
     def _tensor_to_data_uri(cls, image_tensor) -> str:
-        pil_img = cls.tensor_to_pil(image_tensor)
-        buffer = BytesIO()
-        pil_img.save(buffer, format="PNG")
-        encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
-        return f"data:image/png;base64,{encoded}"
+        """Encode an image using the package's shared ComfyUI conversion."""
+        return image_data_url(image_tensor)
 
     @classmethod
     def _normalize_images(cls, image):
-        if image is None:
-            return []
-        if isinstance(image, list):
-            if len(image) == 1 and isinstance(image[0], list):
-                image = image[0]
-            elif len(image) == 1 and hasattr(image[0], "shape") and len(image[0].shape) == 4:
-                image = image[0]
-            else:
-                images = []
-                for item in image:
-                    images.extend(cls._normalize_images(item))
-                return images
-        if hasattr(image, "shape") and len(image.shape) == 4:
-            return [image[i] for i in range(image.shape[0])]
-        return [image]
+        """Flatten ComfyUI image lists and BHWC batches in their original order."""
+        return image_items(image)
 
     @classmethod
     def _normalize_messages(cls, message):
@@ -506,23 +451,6 @@ class LMStudioCaptioner(io.ComfyNode):
             return messages
         return [str(message)]
 
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        model_value = _coerce_scalar(kwargs.get("model_name"))
-        model_name, model_type = _extract_model_metadata(model_value)
-        return hash_inputs(
-            model_name,
-            model_type,
-            cls._normalize_messages(kwargs.get("message")),
-            cls._normalize_images(kwargs.get("IMAGE")),
-            _coerce_scalar(kwargs.get("temperature")),
-            _coerce_scalar(kwargs.get("seed")),
-            _coerce_scalar(kwargs.get("host")),
-            _coerce_scalar(kwargs.get("port")),
-            _coerce_scalar(kwargs.get("unload_model")),
-            _coerce_scalar(kwargs.get("offload_models")),
-            _coerce_scalar(kwargs.get("inference_mode")),
-        )
 
     @classmethod
     def _build_request_groups(cls, images, messages, inference_mode: str):
@@ -554,28 +482,10 @@ class LMStudioCaptioner(io.ComfyNode):
         try:
             client = get_lms_client(host, port)
             with silence_lms_logs():
-                client.llm.model(model_name).unload()
+                client.llm.unload(model_name)
             logger.info("LMS: Unloaded model %s via SDK fallback.", model_name)
         except Exception as exc:
             logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
-
-        free_memory_fn = getattr(model_management, "get_free_memory", None)
-        total_memory_fn = getattr(model_management, "get_total_memory", None)
-        if callable(free_memory_fn):
-            try:
-                free_mem = free_memory_fn()
-                total_mem = total_memory_fn() if callable(total_memory_fn) else None
-                if total_mem:
-                    return free_mem < total_mem * 0.2
-                return free_mem < 2 * 1024**3
-            except Exception:
-                return True
-        return True
-
-
-def _format_model_option(model_id: str, model_type: str | None, state: str | None) -> str:
-        model_type = model_type or "unknown"
-        return f"{model_id} [{model_type}]"
 
 
 def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:

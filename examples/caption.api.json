@@ -1,0 +1,57 @@
+{
+  "1": {
+    "class_type": "AutoCaptionModelLoader",
+    "inputs": {
+      "provider": "lmstudio",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "your-model-id",
+      "model_override": "",
+      "api_key_env": "",
+      "vision_only": false,
+      "lifecycle": "server_default",
+      "load_options": "{}",
+      "timeout": 120
+    }
+  },
+  "2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "example.png"
+    }
+  },
+  "3": {
+    "class_type": "AutoCaptionInference",
+    "inputs": {
+      "model_proxy": [
+        "1",
+        0
+      ],
+      "prompt": "Describe this image in one paragraph.",
+      "temperature": -1,
+      "seed": -1,
+      "image": [
+        "2",
+        0
+      ],
+      "unload_after_execution": false
+    }
+  },
+  "4": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": [
+        "3",
+        0
+      ]
+    }
+  },
+  "5": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": [
+        "3",
+        2
+      ]
+    }
+  }
+}

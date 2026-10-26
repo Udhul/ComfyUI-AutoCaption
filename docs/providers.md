@@ -6,7 +6,7 @@ models or establish access to a hosted account.
 
 | Provider | Generation API | Model discovery | Explicit load/unload |
 | --- | --- | --- | --- |
-| `lmstudio` | Native `/api/v1/chat` | `/api/v1/models`, including available and loaded models, vision and reasoning capabilities | Yes, exact instance IDs; requires LM Studio 0.4.0+ |
+| `lmstudio` | Native `/api/v1/chat`; `/v1/chat/completions` for seed or JSON Schema | `/api/v1/models`, including available and loaded models, vision and reasoning capabilities | Yes, exact instance IDs on both generation routes; requires LM Studio 0.4.0+ |
 | `openai` | `/v1/responses` | `/v1/models` | No |
 | `openai_compatible` | `/v1/chat/completions` | `/v1/models`, where the server implements it | No standard API |
 | `anthropic` | `/v1/messages`, version `2026-10-21` | Paginated `/v1/models`, excluding retired models | No |
@@ -59,13 +59,13 @@ Common fields are `temperature`, `top_p`, `top_k`, `seed`, `max_tokens` (or
 `advanced`. `null` means unspecified. `reasoning: "default"` sends no override.
 Actual reasoning levels depend on the selected model.
 
-| Control | OpenAI Responses | Anthropic | LM Studio native | Ollama | OpenAI-compatible |
+| Control | OpenAI Responses | Anthropic | LM Studio | Ollama | OpenAI-compatible |
 | --- | --- | --- | --- | --- | --- |
 | Temperature / top P | Model-dependent; omitted for reasoning models using reasoning | Omitted: removed in API `2026-10-21` | Supported; temperature 0–1 | Supported | Server-dependent |
-| Top K / seed | Omitted | Omitted | Top K; seed omitted | Supported | Server-dependent |
-| Reasoning | `reasoning.effort` | `thinking` plus `output_config.effort` | Native `reasoning` | Native `think` | `reasoning_effort`, if supported |
-| JSON Schema | `text.format` | `output_config.format` | Use OpenAI-compatible provider | `format` | `response_format`, if supported |
-| Stop sequences | Omitted | `stop_sequences` | Omitted | `options.stop` | `stop` |
+| Top K / seed | Omitted | Omitted | Supported; seed selects Chat Completions | Supported | Server-dependent |
+| Reasoning | `reasoning.effort` | `thinking` plus `output_config.effort` | Native `reasoning`; default on Chat Completions | Native `think` | `reasoning_effort`, if supported |
+| JSON Schema | `text.format` | `output_config.format` | Chat Completions `response_format` | `format` | `response_format`, if supported |
+| Stop sequences | Omitted | `stop_sequences` | Chat Completions only | `options.stop` | `stop` |
 
 Known unsupported optional controls are omitted with a note in Generate's
 `status` output. Known vision incompatibility is rejected before generation.
@@ -73,6 +73,19 @@ Capabilities from discovery take precedence over guesses based on model names.
 OpenAI's list endpoint does not expose these capabilities; its documented
 reasoning-family restrictions are handled conservatively. Unknown models retain
 provider defaults unless an override is explicitly requested.
+
+LM Studio keeps native model discovery and residency controls when seed or JSON
+Schema selects its Chat Completions route. It acquires an exact native instance
+before that request, including in `server_default` mode, because Chat Completions
+does not return a native instance ID. This preserves configured loading and
+unloading. Reasoning overrides on that route are omitted with a status note;
+LM Studio only documents those controls on its native chat endpoint.
+
+`reasoning: "on"` uses the default effort for generic OpenAI-compatible servers.
+Ollama omits thinking controls when its capabilities show no thinking support.
+Native reasoning output is kept separate from captions. If it is absent,
+complete leading `<think>...</think>` blocks are extracted into the thinking
+output; tags embedded in the final caption are preserved.
 
 Anthropic manual thinking uses `thinking_budget` of at least 1,024 and less than
 `max_tokens`; supported modern models can instead use adaptive thinking and
@@ -124,6 +137,7 @@ status; an empty answer is not reported as a successful caption.
   [models](https://lmstudio.ai/docs/developer/rest/list),
   [load](https://lmstudio.ai/docs/developer/rest/load),
   [unload](https://lmstudio.ai/docs/developer/rest/unload),
+  [Chat Completions controls](https://lmstudio.ai/docs/developer/openai-compat/chat-completions),
   [structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output).
 - Ollama: [chat](https://docs.ollama.com/api/chat),
   [model lifecycle](https://github.com/ollama/ollama/blob/main/docs/api.md),

@@ -352,7 +352,9 @@ class Provider:
                 notices.append("Model metadata is unavailable; provider defaults remain in effect for unspecified controls.")
         if info and info.vision is False and images:
             raise ProviderError("The selected model does not support images. Select a vision model or remove the image input.")
-        caps = (info.metadata.get("capabilities") or {}) if info else {}
+        caps = info.metadata.get("capabilities") if info else None
+        if caps is None:
+            caps = {}
         reasoning = params.get("reasoning", "default")
         if self.provider == "anthropic" and "thinking_budget" in params and reasoning == "default":
             reasoning = "on"
@@ -361,6 +363,17 @@ class Provider:
         sampling = {key: params[key] for key in ("temperature", "top_p", "top_k", "seed") if key in params}
         schema = params.get("json_schema")
         thinking = ""
+        wire_provider = self.provider
+        if self.provider == "lmstudio" and (schema is not None or "seed" in sampling
+                                             or "seed" in advanced or "response_format" in advanced):
+            wire_provider = "openai_compatible"
+            # Chat Completions does not report the native instance ID. Acquire it
+            # first so load configuration and exact unload remain available.
+            if not self.last_model_id or model_id != self.last_model_id:
+                model_id = await self.load()
+            if reasoning != "default":
+                notices.append("LM Studio uses Chat Completions for seed/JSON Schema; its documented API does not expose reasoning controls, so the model default is used.")
+                reasoning = "default"
 
         def omit(keys, reason):
             removed = [key for key in keys if key in sampling or key in advanced]
@@ -370,7 +383,7 @@ class Provider:
             if removed:
                 notices.append(f"Ignored {', '.join(removed)}: {reason}.")
 
-        if self.provider == "openai":
+        if wire_provider == "openai":
             if reasoning == "on":
                 reasoning = "default"
             if reasoning in {"off", "none"} and re.match(r"^(o[134](?:-|$)|gpt-6-astra|gpt-6\.1-sol)", self.config.model):
@@ -393,7 +406,7 @@ class Provider:
             if "stop" in params:
                 notices.append("Ignored stop: OpenAI Responses does not expose stop sequences.")
             path = "/responses"
-        elif self.provider == "anthropic":
+        elif wire_provider == "anthropic":
             omit(("temperature", "top_p", "top_k", "seed"), f"Anthropic API {ANTHROPIC_VERSION} does not support sampling controls")
             content = [{"type": "text", "text": prompt}] if prompt else []
             for image in images:
@@ -429,12 +442,9 @@ class Provider:
             if "stop" in params:
                 body["stop_sequences"] = [params["stop"]] if isinstance(params["stop"], str) else params["stop"]
             path = "/messages"
-        elif self.provider == "lmstudio":
-            omit(("seed",), "LM Studio native chat does not document seed support")
+        elif wire_provider == "lmstudio":
             if "temperature" in sampling and sampling["temperature"] > 1:
                 raise ValueError("LM Studio native temperature must be between 0 and 1.")
-            if schema is not None:
-                raise ValueError("Use the OpenAI-compatible provider for LM Studio JSON Schema output; native chat does not expose it.")
             content = [{"type": "text", "content": prompt}] if prompt else []
             content += [{"type": "image", "data_url": image} for image in images]
             body = {"model": model_id, "input": content, "store": False, **sampling}
@@ -454,7 +464,7 @@ class Provider:
             path = "/api/v1/chat"
         else:
             messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
-            if self.provider == "ollama":
+            if wire_provider == "ollama":
                 content = {"role": "user", "content": prompt}
                 if images:
                     content["images"] = [image.split(",", 1)[1] for image in images]
@@ -467,7 +477,8 @@ class Provider:
                 if reasoning != "default":
                     selected = {"on": True, "off": False, "none": False}.get(reasoning, reasoning)
                     allowed = info.metadata.get("thinking", {}).get("values") if info else None
-                    if allowed is not None and selected not in allowed:
+                    lacks_thinking = isinstance(caps, list) and "thinking" not in caps
+                    if lacks_thinking or (allowed is not None and selected not in allowed):
                         notices.append(f"Ignored reasoning {reasoning}: it is not supported by this Ollama model.")
                     else:
                         body["think"] = selected
@@ -481,13 +492,13 @@ class Provider:
                 body = {"model": model_id, "messages": messages, "stream": False, **sampling}
                 if tokens is not None:
                     body["max_tokens"] = tokens
-                if reasoning != "default":
+                if reasoning not in {"default", "on"}:
                     body["reasoning_effort"] = "none" if reasoning == "off" else reasoning
                 if schema is not None:
                     body["response_format"] = {"type": "json_schema", "json_schema": {"name": "caption", "schema": schema, "strict": True}}
                 if "stop" in params:
                     body["stop"] = params["stop"]
-                path = "/chat/completions"
+                path = "/v1/chat/completions" if self.provider == "lmstudio" else "/chat/completions"
         for key, value in advanced.items():
             if isinstance(value, dict) and isinstance(body.get(key), dict):
                 body[key] = {**body[key], **value}
@@ -501,23 +512,23 @@ class Provider:
             self.last_model_id = model_id
         if data.get("error"):
             raise self._error(400, data)
-        if self.provider == "openai":
+        if wire_provider == "openai":
             text = "".join(_text_blocks(item.get("content"), "output_text", "text")
                            for item in _items(data.get("output")) if item.get("type") == "message")
             thinking = "".join(_text_blocks(item.get("summary"), "summary_text", "text")
                                for item in _items(data.get("output")) if item.get("type") == "reasoning")
             if data.get("status") == "incomplete":
                 notices.append("The provider returned an incomplete response; increase max_tokens if the output is truncated.")
-        elif self.provider == "anthropic":
+        elif wire_provider == "anthropic":
             text = _text_blocks(data.get("content"), "text", "text")
             thinking = _text_blocks(data.get("content"), "thinking", "thinking")
             if data.get("stop_reason") == "max_tokens":
                 notices.append("The response reached max_tokens and may be truncated.")
-        elif self.provider == "lmstudio":
+        elif wire_provider == "lmstudio":
             text = _text_blocks(data.get("output"), "message", "content")
             thinking = _text_blocks(data.get("output"), "reasoning", "content")
         else:
-            if self.provider == "ollama":
+            if wire_provider == "ollama":
                 message = data.get("message") or {}
                 if not isinstance(message, dict):
                     message = {}
@@ -533,8 +544,15 @@ class Provider:
             text = message.get("content", "") or ""
             if isinstance(text, list):
                 text = _text_blocks(text, "text", "text")
+        thinking = thinking if isinstance(thinking, str) else ""
+        if not thinking and isinstance(text, str):
+            leading_thoughts = []
+            while match := re.match(r"^\s*<think>(.*?)</think>\s*", text, re.DOTALL):
+                leading_thoughts.append(match.group(1).strip())
+                text = text[match.end():]
+            thinking = "\n\n".join(leading_thoughts)
         if not isinstance(text, str) or not text.strip():
             raise ProviderError(f"{self.provider} returned no final text. Check the model, token limit, and any refusal in the server logs.")
         usage = data.get("usage") or data.get("stats") or {}
-        return Generation(text, thinking if isinstance(thinking, str) else "", usage if isinstance(usage, dict) else {}, notices,
+        return Generation(text, thinking, usage if isinstance(usage, dict) else {}, notices,
                           self.last_model_id or "")

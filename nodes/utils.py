@@ -2,13 +2,12 @@ import json
 import logging
 
 from comfy_api.latest import io
-from .cache_utils import hash_inputs
 
 logger = logging.getLogger(__name__)
 
 match_any_template = io.MatchType.Template("batch_input", allowed_types=io.AnyType) # For fixed size batch nodes
 selector_template = io.MatchType.Template("selector_input", allowed_types=io.AnyType)
-any_type = io.Custom("*") # For expanding batch node
+batch_template = io.MatchType.Template("expanding_batch", allowed_types=io.AnyType)
 
 def _unwrap_single_list(value):
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], (list, tuple)):
@@ -149,38 +148,22 @@ class ListItemSelector(io.ComfyNode):
 
     @classmethod
     def execute(cls, input_data, index) -> io.NodeOutput:
+        """Select an item, preserving the batch dimension of an IMAGE tensor."""
         real_index = index[0] if isinstance(index, list) else index
-
-        if isinstance(input_data, list) and input_data:
-            candidate = _unwrap_nested_batch(_unwrap_single_list(input_data))
-            if isinstance(candidate, (list, tuple)):
-                work_list = candidate
-                try:
-                    return io.NodeOutput(work_list[real_index])
-                except IndexError:
-                    logger.error(
-                        "Selector Error: Index %s out of range (Length: %s). Returning last item.",
-                        real_index,
-                        len(work_list),
-                    )
-                    return io.NodeOutput(work_list[-1])
-            if hasattr(candidate, "shape") and len(candidate.shape) == 4:
-                batch_size = candidate.shape[0]
-                index = real_index if -batch_size <= real_index < batch_size else -1
-                if index != real_index:
-                    logger.error(
-                        "Selector Error: Index %s out of range (Length: %s). Returning last item.",
-                        real_index,
-                        batch_size,
-                    )
-                return io.NodeOutput(candidate[index:index + 1])
-            return io.NodeOutput(candidate)
-
-        return io.NodeOutput(input_data)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("input_data"), kwargs.get("index"))
+        candidate = _unwrap_nested_batch(_unwrap_single_list(input_data))
+        if hasattr(candidate, "shape") and len(candidate.shape) == 4:
+            count = candidate.shape[0]
+            if count == 0:
+                raise ValueError("Cannot select an item from an empty image batch.")
+            selected = real_index if -count <= real_index < count else -1
+            selected %= count
+            return io.NodeOutput(candidate[selected:selected + 1])
+        if isinstance(candidate, (list, tuple)):
+            if not candidate:
+                raise ValueError("Cannot select an item from an empty list.")
+            selected = real_index if -len(candidate) <= real_index < len(candidate) else -1
+            return io.NodeOutput(candidate[selected])
+        return io.NodeOutput(candidate)
 
 
 class BatchCreator(io.ComfyNode):
@@ -191,7 +174,7 @@ class BatchCreator(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionBatchCreator",
             display_name="Batch Creator (2)",
-            category="autocaption/text & utils",
+            category="autocaption/legacy",
             description=(
                 "Creates a batch (list) from two inputs while preserving the original data, "
                 "including image dimensions."
@@ -226,10 +209,6 @@ class BatchCreator(io.ComfyNode):
         _ensure_uniform_type(items, "Batch Creator (2)")
         return io.NodeOutput(items)
 
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("input_1"), kwargs.get("input_2"))
-
 
 class BatchCreatorLarge(io.ComfyNode):
     """Batches up to 10 inputs into a single list without resizing or cropping."""
@@ -256,7 +235,7 @@ class BatchCreatorLarge(io.ComfyNode):
         return io.Schema(
             node_id="AutoCaptionBatchCreatorLarge",
             display_name="Batch Creator (10)",
-            category="autocaption/text & utils",
+            category="autocaption/legacy",
             description=(
                 "Creates a batch (list) from up to 10 inputs while preserving the original data, "
                 "including image dimensions."
@@ -282,21 +261,14 @@ class BatchCreatorLarge(io.ComfyNode):
         _ensure_uniform_type(items, "Batch Creator (10)")
         return io.NodeOutput(items)
 
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        ordered_inputs = [kwargs.get("input_1")]
-        for index in range(2, 11):
-            ordered_inputs.append(kwargs.get(f"input_{index}"))
-        return hash_inputs(ordered_inputs)
-
 
 class BatchCreatorExpanding(io.ComfyNode):
-    """Batches a dynamic number of inputs into a single list without resizing or cropping."""
+    """Collect ordered, same-type inputs without resizing or cropping images."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
         autogrow_template = io.Autogrow.TemplatePrefix(
-            any_type.Input("input"),
+            io.MatchType.Input("input", batch_template),
             prefix="input",
             min=1,
             max=50,
@@ -316,21 +288,19 @@ class BatchCreatorExpanding(io.ComfyNode):
                 ),
             ],
             outputs=[
-                any_type.Output(
-                    "batch",
+                io.MatchType.Output(
+                    batch_template,
+                    id="batch",
                     is_output_list=True,
                     tooltip="Batched list of inputs.",
                 ),
             ],
+            is_input_list=True,
         )
 
     @classmethod
     def execute(cls, inputs: io.Autogrow.Type) -> io.NodeOutput:
-        ordered_inputs = [inputs[key] for key in sorted(inputs.keys())]
+        ordered_inputs = [inputs[key] for key in sorted(inputs, key=lambda key: int(key.removeprefix("input")))]
         items = _flatten_batch_inputs(*ordered_inputs)
         _ensure_uniform_type(items, "Batch Creator (Expanding)")
         return io.NodeOutput(items)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("inputs"))

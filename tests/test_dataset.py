@@ -1,0 +1,206 @@
+"""Dataset pairing, safe paths, and sidecar round trips using the real Comfy API."""
+
+import json
+import os
+
+import pytest
+from PIL import Image
+import torch
+
+from autocaption.nodes import dataset
+
+
+@pytest.fixture
+def directories(tmp_path, monkeypatch):
+    input_dir, output_dir = tmp_path / "input", tmp_path / "output"
+    input_dir.mkdir()
+    output_dir.mkdir()
+    monkeypatch.setattr(dataset.folder_paths, "get_input_directory", lambda: str(input_dir))
+    monkeypatch.setattr(dataset.folder_paths, "get_output_directory", lambda: str(output_dir))
+    return input_dir, output_dir
+
+
+def image(path, size=(5, 3), mode="RGB"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new(mode, size).save(path)
+
+
+def test_load_keeps_sizes_and_aligned_order(directories):
+    input_dir, _ = directories
+    image(input_dir / "b.png", (9, 4), "RGBA")
+    image(input_dir / "a.png", (5, 3), "L")
+    image(input_dir / "nested" / "c.jpg")
+    (input_dir / "b.txt").write_text("caption b", encoding="utf-8")
+    images, names, captions = dataset.LoadDataset.execute(recursive=True).result
+    assert names == ["a.png", "b.png", "nested/c.jpg"]
+    assert captions == ["", "caption b", ""]
+    assert [tuple(item.shape) for item in images] == [(1, 3, 5, 3), (1, 4, 9, 3), (1, 3, 5, 3)]
+    assert all(item.dtype == torch.float32 for item in images)
+
+
+def test_skip_captioned_and_page_past_end(directories):
+    input_dir, _ = directories
+    for name in ("a", "b", "c"):
+        image(input_dir / f"{name}.png")
+    (input_dir / "a.txt").write_text("", encoding="utf-8")
+    assert dataset.LoadDataset.execute(skip_captioned=True, batch_size=1, batch_index=1).result[1] == ["c.png"]
+    assert dataset.LoadDataset.execute(batch_size=5, batch_index=1).result == ([], [], [])
+
+
+@pytest.mark.parametrize("caption_format", ["txt", "json", "csv"])
+def test_round_trip_sidecars_and_optional_pngs(directories, caption_format):
+    input_dir, output_dir = directories
+    caption = 'A "quoted", multiline\ncaption — 한글'
+    pixels = torch.full((1, 3, 5, 3), 0.25)
+    paths, status = dataset.SaveDataset.execute(
+        filenames=["nested/sample.jpg"], captions=[caption], folder=[""],
+        caption_format=[caption_format], overwrite=[False], images=[pixels],
+    ).result
+    assert paths == [f"nested/sample.{caption_format}"]
+    assert status == ["saved"]
+    image_path = output_dir / "nested" / "sample.png"
+    assert image_path.is_file()
+    assert Image.open(image_path).size == (5, 3)
+    (input_dir / "nested").mkdir()
+    (input_dir / "nested" / "sample.png").write_bytes(image_path.read_bytes())
+    (input_dir / paths[0]).write_bytes((output_dir / paths[0]).read_bytes())
+    assert dataset.LoadDataset.execute(recursive=True, caption_format=caption_format).result[2] == [caption]
+    assert not list(output_dir.rglob(".autocaption-*"))
+
+
+def test_json_string_caption_is_accepted(directories):
+    input_dir, _ = directories
+    image(input_dir / "a.png")
+    (input_dir / "a.json").write_text(json.dumps("simple"), encoding="utf-8")
+    assert dataset.LoadDataset.execute(caption_format="json").result[2] == ["simple"]
+
+
+def test_save_rejects_mismatched_counts_before_writing(directories):
+    _, output_dir = directories
+    with pytest.raises(ValueError, match="matching counts"):
+        dataset.SaveDataset.execute(["a.png", "b.png"], ["only one"])
+    with pytest.raises(ValueError, match="matching counts"):
+        dataset.SaveDataset.execute(["a.png"], ["caption"], images=torch.zeros(2, 3, 5, 3))
+    assert list(output_dir.iterdir()) == []
+
+
+def test_batched_images_are_paired_individually(directories):
+    _, output_dir = directories
+    pixels = torch.stack([torch.zeros(3, 5, 3), torch.ones(3, 5, 3)])
+    dataset.SaveDataset.execute(["a.jpg", "b.jpg"], ["black", "white"], folder="", images=[pixels])
+    assert Image.open(output_dir / "a.png").getpixel((0, 0)) == (0, 0, 0)
+    assert Image.open(output_dir / "b.png").getpixel((0, 0)) == (255, 255, 255)
+    assert (output_dir / "a.txt").read_text() == "black"
+    assert (output_dir / "b.txt").read_text() == "white"
+
+
+def test_no_overwrite_skips_entire_pair(directories):
+    _, output_dir = directories
+    (output_dir / "a.txt").write_text("existing", encoding="utf-8")
+    _, status = dataset.SaveDataset.execute(["a.jpg"], ["replacement"], folder="", images=torch.zeros(1, 3, 5, 3)).result
+    assert status == ["skipped: existing file"]
+    assert (output_dir / "a.txt").read_text() == "existing"
+    assert not (output_dir / "a.png").exists()
+    dataset.SaveDataset.execute(["a.jpg"], ["replacement"], folder="", overwrite=True)
+    assert (output_dir / "a.txt").read_text() == "replacement"
+
+
+@pytest.mark.parametrize("path", ["../escape", "/absolute", "sub/../../escape", "C:\\escape", "sub\\escape"])
+def test_input_and_output_paths_reject_escapes(directories, path):
+    with pytest.raises(ValueError, match="Dataset paths"):
+        dataset.LoadDataset.execute(folder=path)
+    with pytest.raises(ValueError, match="Dataset paths"):
+        dataset.SaveDataset.execute([path], ["caption"])
+
+
+def test_symlink_escapes_are_rejected(directories, tmp_path):
+    input_dir, output_dir = directories
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    image(outside / "a.png")
+    (input_dir / "a.png").symlink_to(outside / "a.png")
+    with pytest.raises(ValueError, match="symlinks"):
+        dataset.LoadDataset.execute()
+    (output_dir / "escape").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlinks"):
+        dataset.SaveDataset.execute(["escape/a.png"], ["caption"], folder="")
+    assert not (outside / "a.txt").exists()
+
+
+def test_caption_symlink_escape_is_rejected(directories, tmp_path):
+    input_dir, _ = directories
+    image(input_dir / "a.png")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("external", encoding="utf-8")
+    (input_dir / "a.txt").symlink_to(outside)
+    with pytest.raises(ValueError, match="symlinks"):
+        dataset.LoadDataset.execute()
+
+
+def test_duplicate_stems_are_rejected_before_writing(directories):
+    _, output_dir = directories
+    with pytest.raises(ValueError, match="duplicate output paths"):
+        dataset.SaveDataset.execute(["a.png", "a.jpg"], ["first", "second"])
+    assert list(output_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("invalid", [torch.zeros(1, 0, 5, 3), torch.full((1, 3, 5, 3), float("nan")), torch.zeros(1, 3, 5, 3, dtype=torch.int64)])
+def test_all_images_are_validated_before_writing(directories, invalid):
+    _, output_dir = directories
+    with pytest.raises(ValueError, match="Dataset images"):
+        dataset.SaveDataset.execute(["a.png", "b.png"], ["first", "second"], images=[torch.zeros(1, 3, 5, 3), invalid])
+    assert list(output_dir.iterdir()) == []
+
+
+def test_bfloat16_images_export(directories):
+    _, output_dir = directories
+    dataset.SaveDataset.execute(["a.png"], ["caption"], folder="", images=torch.ones(1, 3, 5, 3, dtype=torch.bfloat16))
+    assert Image.open(output_dir / "a.png").getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_all_captions_are_encodable_before_writing(directories):
+    _, output_dir = directories
+    with pytest.raises(ValueError, match="UTF-8"):
+        dataset.SaveDataset.execute(["a.png", "b.png"], ["first", "\ud800"])
+    assert list(output_dir.iterdir()) == []
+
+
+def test_output_directories_cannot_replace_files(directories):
+    _, output_dir = directories
+    (output_dir / "b.txt").mkdir()
+    with pytest.raises(ValueError, match="already a directory"):
+        dataset.SaveDataset.execute(["a.png", "b.png"], ["first", "second"], folder="", overwrite=True)
+    assert not (output_dir / "a.txt").exists()
+
+
+def test_file_changes_invalidate_cache(directories):
+    input_dir, _ = directories
+    image(input_dir / "a.png")
+    first = dataset.LoadDataset.fingerprint_inputs()
+    caption = input_dir / "a.txt"
+    caption.write_text("hello", encoding="utf-8")
+    second = dataset.LoadDataset.fingerprint_inputs()
+    assert first != second
+    old = caption.stat()
+    caption.write_text("world", encoding="utf-8")
+    os.utime(caption, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
+    assert second != dataset.LoadDataset.fingerprint_inputs()
+    image(input_dir / "b.png")
+    assert second != dataset.LoadDataset.fingerprint_inputs()
+
+
+def test_invalid_sidecar_has_actionable_error(directories):
+    input_dir, _ = directories
+    image(input_dir / "a.png")
+    (input_dir / "a.json").write_text('{"caption": 7}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Cannot read caption a.json"):
+        dataset.LoadDataset.execute(caption_format="json")
+
+
+def test_nodes_use_standard_types_and_lists():
+    loader, saver = dataset.LoadDataset.define_schema(), dataset.SaveDataset.define_schema()
+    assert loader.node_id == "AutoCaptionLoadDataset"
+    assert len(loader.outputs) == 3
+    assert all(output.is_output_list for output in loader.outputs)
+    assert saver.is_input_list and saver.is_output_node
+    assert dataset.SaveDataset.fingerprint_inputs() != dataset.SaveDataset.fingerprint_inputs()

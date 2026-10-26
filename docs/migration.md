@@ -1,0 +1,30 @@
+# Existing workflows
+
+Existing functional node IDs and socket/widget order are retained. LM Studio
+Captioner, the two fixed-size batch creators, and the split annotation parser /
+renderer are now under `autocaption/legacy`; existing workflow links still load.
+The old Inference node was a placeholder. Its ID and original first output remain,
+but it now consumes the working Model Connection and returns real provider text.
+
+For new workflows:
+
+- Replace LM Studio Captioner with **Model Connection → Generate / Caption**.
+  Transfer the model ID, host/port as a base URL, prompt, temperature/seed, and
+  batch mode. Set each memory toggle deliberately: modern defaults are off.
+- The legacy node uses the v0 REST generation API and optional LM Studio SDK for
+  lifecycle operations. It retains its configured host/port, reasoning cleanup,
+  repeat-last pairing, and grouped requests. Its explicit refresh button uses
+  v0 model discovery. Modern LM Studio uses native REST v1 instead of the SDK.
+- Use **Batch Creator (Expanding)** in place of fixed 2/10-input variants. Negative
+  image selection now returns a one-image batch, including index `-1`.
+- Use **Draw Annotations** directly on generated JSON/text in place of the
+  single-consumer parse/render custom connection. Legacy parsing/rendering also
+  receives the annotation bug fixes.
+
+Show Text keeps saved text and manual node sizing, with one scrollable preview
+for long batches. Node schemas no longer contact a model server. Saved model IDs
+stay usable offline; refresh or type a replacement when the server changes.
+
+Legacy cancellation waits for its bounded synchronous request to finish before
+unloading, avoiding an unload race. The modern async transport cancels promptly;
+a remote server can still finish after its connection closes.

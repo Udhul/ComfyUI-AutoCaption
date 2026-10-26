@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 
-from core.providers import ModelConfig, ModelInfo, Provider, ProviderError, parse_parameters
+from autocaption.core.providers import ModelConfig, ModelInfo, Provider, ProviderError, parse_parameters
 
 
 IMAGE = "data:image/png;base64,cGl4ZWxz"
@@ -126,7 +126,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         )
         provider = Provider(ModelConfig("lmstudio", model="vlm", lifecycle="managed"), transport)
         instance = await provider.load()
-        result = await provider.generate(instance, "Describe", "System", [IMAGE], {"top_k": 30, "seed": 2, "reasoning": "high"})
+        result = await provider.generate(instance, "Describe", "System", [IMAGE], {"top_k": 30, "reasoning": "high"})
         await provider.unload(result.model_id)
         body = transport.calls[2][2]["json"]
         self.assertEqual(body["input"][1], {"type": "image", "data_url": IMAGE})
@@ -135,7 +135,59 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("seed", body)
         self.assertEqual(transport.calls[3][2]["json"], {"instance_id": "instance-42"})
         self.assertEqual(result.text, "caption")
-        self.assertEqual(len(result.warnings), 2)
+        self.assertEqual(len(result.warnings), 1)
+
+    async def test_lmstudio_schema_and_seed_keep_native_lifecycle_and_token(self):
+        transport = Transport(
+            {"models": [{"key": "vlm", "type": "llm", "loaded_instances": []}]},
+            {"instance_id": "native-instance"},
+            {"model": "vlm", "choices": [{"message": {"content": '{"caption":"cat"}'}}]},
+            {"instance_id": "native-instance"},
+        )
+        provider = Provider(ModelConfig("lmstudio", "http://localhost:1234/proxy", "vlm"), transport)
+        provider._models["vlm"] = ModelInfo("vlm", vision=True)
+        schema = {"type": "object", "properties": {"caption": {"type": "string"}}, "required": ["caption"], "additionalProperties": False}
+        with patch.dict(os.environ, {"LM_API_TOKEN": "native-token", "OPENAI_COMPATIBLE_API_KEY": "wrong-token"}):
+            result = await provider.generate("vlm", "Describe", "Be brief", [IMAGE], {"seed": 5, "json_schema": schema})
+            await provider.unload(result.model_id)
+        self.assertEqual([call[1] for call in transport.calls], [
+            "http://localhost:1234/proxy/api/v1/models",
+            "http://localhost:1234/proxy/api/v1/models/load",
+            "http://localhost:1234/proxy/v1/chat/completions",
+            "http://localhost:1234/proxy/api/v1/models/unload",
+        ])
+        request = transport.calls[2][2]
+        self.assertEqual(request["headers"]["Authorization"], "Bearer native-token")
+        body = request["json"]
+        self.assertEqual(body["model"], "native-instance")
+        self.assertEqual(body["seed"], 5)
+        self.assertEqual(body["response_format"]["json_schema"]["schema"], schema)
+        self.assertEqual(body["messages"][1]["content"][1]["image_url"]["url"], IMAGE)
+        self.assertEqual(result.model_id, "native-instance")
+        self.assertEqual(transport.calls[3][2]["json"], {"instance_id": "native-instance"})
+
+    async def test_lmstudio_seed_reuses_managed_instance_without_second_load(self):
+        transport = Transport({"choices": [{"message": {"content": "caption"}}]})
+        provider = Provider(ModelConfig("lmstudio", model="vlm", lifecycle="managed"), transport)
+        provider._models["vlm"] = ModelInfo("vlm")
+        provider.last_model_id = "already-loaded"
+        result = await provider.generate("already-loaded", "Hi", "", [], {"seed": 0, "reasoning": "high"})
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(transport.calls[0][2]["json"]["model"], "already-loaded")
+        self.assertNotIn("reasoning_effort", transport.calls[0][2]["json"])
+        self.assertEqual(result.model_id, "already-loaded")
+        self.assertTrue(result.warnings)
+
+    async def test_lmstudio_hybrid_failure_preserves_acquired_instance(self):
+        transport = Transport(
+            {"models": [{"key": "vlm", "type": "llm", "loaded_instances": [{"id": "exact-id", "config": {}}]}]},
+            {"choices": []},
+        )
+        provider = Provider(ModelConfig("lmstudio", model="vlm"), transport)
+        provider._models["vlm"] = ModelInfo("vlm")
+        with self.assertRaisesRegex(ProviderError, "no final text"):
+            await provider.generate("vlm", "Hi", "", [], {"seed": 0})
+        self.assertEqual(provider.last_model_id, "exact-id")
 
     async def test_lmstudio_reloads_when_configuration_differs(self):
         transport = Transport(
@@ -189,6 +241,32 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProviderError, "does not support images"):
             await provider.generate("text-only", "Hi", "", [IMAGE])
         self.assertEqual(len(transport.calls), 1)
+
+    async def test_ollama_known_non_thinking_model_omits_control(self):
+        for capabilities in ([], ["completion", "vision"]):
+            with self.subTest(capabilities=capabilities):
+                transport = Transport({"capabilities": capabilities}, {"message": {"content": "caption"}})
+                result = await Provider(ModelConfig("ollama", model="plain"), transport).generate("plain", "Hi", "", [], {"reasoning": "on"})
+                self.assertNotIn("think", transport.calls[1][2]["json"])
+                self.assertTrue(result.warnings)
+
+    async def test_generic_reasoning_on_uses_default(self):
+        transport = Transport({"choices": [{"message": {"content": "caption"}}]})
+        await Provider(ModelConfig("openai_compatible", model="local"), transport).generate("local", "Hi", "", [], {"reasoning": "on"})
+        self.assertNotIn("reasoning_effort", transport.calls[0][2]["json"])
+
+    async def test_only_leading_embedded_thinking_is_separated(self):
+        cases = [
+            ("  <think>thought</think>\nCaption", "", "Caption", "thought"),
+            ("<think>first</think><think>second</think>Caption", "", "Caption", "first\n\nsecond"),
+            ("Caption mentions <think>literal</think> tags", "", "Caption mentions <think>literal</think> tags", ""),
+            ("<think>literal</think> Caption", "native", "<think>literal</think> Caption", "native"),
+        ]
+        for content, native, expected_text, expected_thinking in cases:
+            with self.subTest(content=content, native=native):
+                transport = Transport({"choices": [{"message": {"content": content, "reasoning_content": native}}]})
+                result = await Provider(ModelConfig("openai_compatible", model="local"), transport).generate("local", "Hi", "", [])
+                self.assertEqual((result.text, result.thinking), (expected_text, expected_thinking))
 
     async def test_empty_answer_is_not_a_success(self):
         provider = Provider(ModelConfig("openai_compatible", model="local"), Transport({"choices": []}))
