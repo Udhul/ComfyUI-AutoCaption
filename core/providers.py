@@ -109,6 +109,16 @@ class ProviderError(RuntimeError):
         self.request_may_be_running = request_may_be_running
 
 
+def _items(value) -> list[dict]:
+    """Ignore unknown/malformed output blocks without treating them as final text."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _text_blocks(value, block_type: str, field_name: str) -> str:
+    return "".join(item[field_name] for item in _items(value)
+                   if item.get("type") == block_type and isinstance(item.get(field_name), str))
+
+
 def parse_parameters(value: dict | str | None) -> dict:
     """Validate optional generation settings before any network or memory operation."""
     if value in (None, ""):
@@ -247,18 +257,18 @@ class Provider:
             data = await self._request("GET", "/api/v1/models")
             models = [ModelInfo(item["key"], item.get("display_name", item["key"]),
                                 item.get("capabilities", {}).get("vision"), item)
-                      for item in data.get("models", []) if item.get("key") and item.get("type") == "llm"]
+                      for item in _items(data.get("models")) if item.get("key") and item.get("type") == "llm"]
         elif self.provider == "ollama":
             data = await self._request("GET", "/api/tags")
             models = [ModelInfo(item.get("model", item.get("name")), item.get("name", ""), metadata=item)
-                      for item in data.get("models", []) if item.get("model") or item.get("name")]
+                      for item in _items(data.get("models")) if item.get("model") or item.get("name")]
         else:
             models = []
             path = "/models"
             seen_cursors = set()
             while True:
                 data = await self._request("GET", path)
-                for item in data.get("data", []):
+                for item in _items(data.get("data")):
                     if not item.get("id") or item.get("lifecycle") == "retired":
                         continue
                     caps = item.get("capabilities") or {}
@@ -492,34 +502,39 @@ class Provider:
         if data.get("error"):
             raise self._error(400, data)
         if self.provider == "openai":
-            text = "".join(part.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
-                           for part in item.get("content", []) if part.get("type") == "output_text")
-            thinking = "".join(part.get("text", "") for item in data.get("output", []) if item.get("type") == "reasoning"
-                               for part in item.get("summary", []) if part.get("type") == "summary_text")
+            text = "".join(_text_blocks(item.get("content"), "output_text", "text")
+                           for item in _items(data.get("output")) if item.get("type") == "message")
+            thinking = "".join(_text_blocks(item.get("summary"), "summary_text", "text")
+                               for item in _items(data.get("output")) if item.get("type") == "reasoning")
             if data.get("status") == "incomplete":
                 notices.append("The provider returned an incomplete response; increase max_tokens if the output is truncated.")
         elif self.provider == "anthropic":
-            text = "".join(item.get("text", "") for item in data.get("content", []) if item.get("type") == "text")
-            thinking = "".join(item.get("thinking", "") for item in data.get("content", []) if item.get("type") == "thinking")
+            text = _text_blocks(data.get("content"), "text", "text")
+            thinking = _text_blocks(data.get("content"), "thinking", "thinking")
             if data.get("stop_reason") == "max_tokens":
                 notices.append("The response reached max_tokens and may be truncated.")
         elif self.provider == "lmstudio":
-            text = "".join(item.get("content", "") for item in data.get("output", []) if item.get("type") == "message")
-            thinking = "".join(item.get("content", "") for item in data.get("output", []) if item.get("type") == "reasoning")
+            text = _text_blocks(data.get("output"), "message", "content")
+            thinking = _text_blocks(data.get("output"), "reasoning", "content")
         else:
             if self.provider == "ollama":
                 message = data.get("message") or {}
+                if not isinstance(message, dict):
+                    message = {}
                 thinking = message.get("thinking", "")
             else:
-                choices = data.get("choices") or []
+                choices = _items(data.get("choices"))
                 message = choices[0].get("message", {}) if choices else {}
+                if not isinstance(message, dict):
+                    message = {}
                 thinking = message.get("reasoning_content", "") or message.get("reasoning", "")
                 if choices and choices[0].get("finish_reason") == "length":
                     notices.append("The response reached its output token limit and may be truncated.")
             text = message.get("content", "") or ""
             if isinstance(text, list):
-                text = "".join(item.get("text", "") for item in text if item.get("type") == "text")
+                text = _text_blocks(text, "text", "text")
         if not isinstance(text, str) or not text.strip():
             raise ProviderError(f"{self.provider} returned no final text. Check the model, token limit, and any refusal in the server logs.")
-        return Generation(text, thinking or "", data.get("usage") or data.get("stats") or {}, notices,
+        usage = data.get("usage") or data.get("stats") or {}
+        return Generation(text, thinking if isinstance(thinking, str) else "", usage if isinstance(usage, dict) else {}, notices,
                           self.last_model_id or "")

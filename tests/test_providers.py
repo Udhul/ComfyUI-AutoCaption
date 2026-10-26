@@ -195,6 +195,18 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProviderError, "no final text"):
             await provider.generate("local", "Hi", "", [])
 
+    async def test_malformed_outputs_are_actionable_provider_errors(self):
+        for name, data in (("openai", {"output": None}),
+                           ("openai_compatible", {"choices": [{"message": None}]}),
+                           ("anthropic", {"content": [{"type": "text", "text": None}]}),
+                           ("lmstudio", {"output": "unexpected"}),
+                           ("ollama", {"message": []})):
+            with self.subTest(provider=name):
+                provider = Provider(ModelConfig(name, model="fixture"), Transport(data))
+                provider._models["fixture"] = ModelInfo("fixture")
+                with self.assertRaisesRegex(ProviderError, "no final text"):
+                    await provider.generate("fixture", "Hi", "", [])
+
     async def test_credentials_resolve_at_request_time(self):
         transport = Transport({"data": []})
         provider = Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport)
