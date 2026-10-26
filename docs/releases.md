@@ -37,13 +37,19 @@ identified by commit SHA and are not GitHub Releases.
    `git tag -a v2.2.0 -F work/release-notes.txt`, then push only that tag with
    `git push origin refs/tags/v2.2.0`.
 
-Pushing a version tag runs the Release workflow: validate annotation/version and
-stable ancestry, run CPU tests and real ComfyUI fixtures, build/verify artifacts,
-then publish the wheel, source archive, and checksums. Only the final publishing
+Pushing a version tag runs the Release workflow: validate annotation/version,
+the tag's peeled commit, checkout HEAD, and stable ancestry; run CPU tests and
+real ComfyUI fixtures; build/verify artifacts; then publish the wheel, source
+archive, and checksums. Checkout uses the full tag ref to preserve its annotation;
+`check_release.py --commit` binds that tag and the clean checkout to the triggering
+commit. Only the final publishing
 job has repository-write permission. Tag notes become release notes. Prereleases
 are explicitly excluded from Latest; GitHub selects Latest among normal releases.
 Existing releases are never silently overwritten. A failed publication may leave
 a draft; inspect it before retrying instead of force-moving its tag.
+If validation fails, keep the tag unchanged and fix the next candidate, such as
+`2.2.0rc2` after `2.2.0rc1`. Rerun the same tag only for transient infrastructure
+failures that need no source changes.
 Both branch and release CI test Python 3.10 and 3.12; release publication waits
 for both. One job builds the platform-independent distribution.
 

@@ -5,6 +5,7 @@ from email.parser import Parser
 import hashlib
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import tarfile
 import zipfile
 
@@ -30,6 +31,31 @@ def release_info(project, tag=None):
         raise ValueError(f"Tag {tag!r} does not match pyproject.toml version; expected {expected}.")
     return {"name": metadata["name"], "version": version, "tag": expected,
             "prerelease": bool(match.group(4) or match.group(6))}
+
+
+def git_identity(project, tag, commit):
+    """Bind an annotated tag and clean checkout to the triggering commit."""
+    if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", commit):
+        raise ValueError("Expected a full release commit SHA.")
+
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", str(project), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        except subprocess.CalledProcessError:
+            raise ValueError("Cannot resolve the release tag and commit in this checkout.") from None
+
+    ref = "refs/tags/" + tag
+    if git("cat-file", "-t", ref) != "tag":
+        raise ValueError("Release tags must be annotated; a lightweight tag is not a release snapshot.")
+    expected = commit.lower()
+    if git("rev-parse", "--verify", ref + "^{commit}") != expected:
+        raise ValueError("The annotated release tag does not point to the triggering commit.")
+    if git("rev-parse", "--verify", "HEAD") != expected:
+        raise ValueError("The release checkout HEAD does not match the triggering commit.")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("The release checkout contains tracked changes.")
+    return git("rev-parse", "--verify", ref)
 
 
 def source_files(project):
@@ -114,17 +140,22 @@ def verify_archives(project, dist, info):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="Require this exact release tag/version.")
+    parser.add_argument("--commit", help="Verify annotated tag, HEAD, and clean tracked files against this full commit SHA.")
     parser.add_argument("--dist", type=Path, help="Verify wheel/sdist in this dedicated directory and write SHA256SUMS.")
     parser.add_argument("--github-output", type=Path, help="Append validated version/tag/prerelease outputs for GitHub Actions.")
     args = parser.parse_args()
     project = Path(__file__).resolve().parents[1]
     try:
         info = release_info(project, args.tag)
+        if args.commit:
+            info["tag_object"] = git_identity(project, info["tag"], args.commit)
         if args.dist:
             verify_archives(project, args.dist, info)
         if args.github_output:
             with args.github_output.open("a", encoding="utf-8") as output:
                 output.write(f"version={info['version']}\ntag={info['tag']}\nprerelease={str(info['prerelease']).lower()}\n")
+                if "tag_object" in info:
+                    output.write(f"tag_object={info['tag_object']}\n")
     except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Release check failed: {exc}\n")
     print(f"Verified {info['tag']} ({'prerelease' if info['prerelease'] else 'stable'}).")
