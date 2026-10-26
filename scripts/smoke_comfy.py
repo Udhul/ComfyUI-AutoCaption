@@ -53,6 +53,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return
             content = payload["messages"][-1]["content"]
             prompt = content if isinstance(content, str) else content[0]["text"]
+            if prompt == "fixture-failure.png":
+                self.reply({"error": {"code": "unsupported_parameter"}}, 400)
+                return
             text = json.dumps({"caption": prompt}) if "response_format" in payload else "fixture:" + prompt
             self.reply({"choices": [{"message": {"content": text}}]})
         elif self.path == "/api/v1/models/load":
@@ -316,6 +319,42 @@ def verify_dataset(info, session, base, provider, scratch):
         assert image.size == (4, 6)
 
 
+def verify_successful_dataset(session, base, provider, scratch, project):
+    """Run the documented status-filter graph, including a fully rejected batch."""
+    inputs = scratch / "input" / "filter-fixtures"
+    inputs.mkdir()
+    fixtures = [("a.png", (4, 5), "red"), ("fixture-failure.png", (6, 7), "blue"),
+                ("z.png", (8, 9), "green")]
+    for name, size, color in fixtures:
+        Image.new("RGB", size, color).save(inputs / name)
+    graph = json.loads((project / "examples" / "dataset_successful.api.json").read_text())
+    graph["connection"]["inputs"].update(
+        provider="openai_compatible", base_url=f"http://127.0.0.1:{provider.server_port}/v1",
+        model="fixture-model", api_key_env="AUTOCAPTION_SMOKE_UNUSED_KEY",
+    )
+    graph["dataset"]["inputs"]["folder"] = "filter-fixtures"
+    graph["generate"]["inputs"]["prompt"] = ["dataset", 1]
+    graph["save"]["inputs"]["folder"] = "filtered-results"
+    calls = len(provider.calls)
+    result = queue(session, base, graph)
+    assert len(provider.calls) - calls == 3
+    assert [json.loads(item)["ok"] for item in result["outputs"]["show_status"]["text"]] == [True, False, True]
+    assert result["outputs"]["show_saved"]["text"] == ["saved", "saved"]
+    output = scratch / "output" / "filtered-results"
+    assert {path.name for path in output.iterdir()} == {"a.png", "a.txt", "z.png", "z.txt"}
+    for name, size, _ in (fixtures[0], fixtures[2]):
+        assert (output / name).with_suffix(".txt").read_text() == "fixture:" + name
+        with Image.open(output / name) as image:
+            assert image.size == size
+
+    graph["generate"]["inputs"]["prompt"] = "fixture-failure.png"
+    graph["save"]["inputs"]["folder"] = "all-rejected"
+    result = queue(session, base, graph)
+    assert all(not json.loads(item)["ok"] for item in result["outputs"]["show_status"]["text"])
+    assert "show_saved" not in result["outputs"]
+    assert not (scratch / "output" / "all-rejected").exists()
+
+
 def main():
     """Exercise HTTP schema validation, the queue and V3 execution without inference."""
     project = Path(__file__).resolve().parents[1]
@@ -380,8 +419,9 @@ def main():
                 assert result["outputs"]["3"]["text"] == ["a dog!"], result
                 verify_graphs(info, session, base, provider)
                 verify_dataset(info, session, base, provider, scratch)
+                verify_successful_dataset(session, base, provider, scratch, project)
                 verify_refinement(info, session, base, provider)
-                print(f"PASS: {len(ours)} registered nodes; text, vision batches/groups, caption/refinement chains, settings, discovery, lifecycle, and dataset/cache queues.")
+                print(f"PASS: {len(ours)} registered nodes; caption/refinement, batching, discovery, lifecycle, dataset/cache, and successful-row filtering queues.")
             except BaseException:
                 log.flush()
                 print(log_path.read_text(encoding="utf-8")[-12000:], file=sys.stderr)

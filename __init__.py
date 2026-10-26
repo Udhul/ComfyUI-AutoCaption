@@ -11,7 +11,7 @@ from .nodes.structured_text import JSONExtract, TextList
 from .nodes.encoders import ShardedTextEncoderLoader
 from .nodes.text_utils import TextAdder, TextJoiner, TextReplacer, ShowText
 from .nodes.legacy.lms import LMStudioCaptioner
-from .nodes.utils import PrintText, ListItemSelector, BatchCreator, BatchCreatorLarge, BatchCreatorExpanding
+from .nodes.utils import PrintText, ListItemSelector, MatchingIndices, BatchCreator, BatchCreatorLarge, BatchCreatorExpanding
 from .nodes.structured_render import ParseAnnotationText, RenderAnnotations, DrawAnnotations
 
 WEB_DIRECTORY = "./js"
@@ -27,7 +27,7 @@ class AutoCaptionExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
         return [ModelLoader, GenerationSettings, Inference, UnloadModel, LoadDataset, SaveDataset,
                 TextCondition, JSONExtract, TextList, ShardedTextEncoderLoader, DrawAnnotations, TextAdder, TextJoiner, TextReplacer, ShowText,
-                PrintText, ListItemSelector, BatchCreatorExpanding,
+                PrintText, ListItemSelector, MatchingIndices, BatchCreatorExpanding,
                 LMStudioCaptioner, BatchCreator, BatchCreatorLarge, ParseAnnotationText, RenderAnnotations]
 
 

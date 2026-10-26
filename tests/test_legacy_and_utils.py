@@ -24,7 +24,7 @@ def test_text_pipeline_preserves_order_and_nested_lists():
 @pytest.mark.parametrize("index,expected", [(-1, 2), (-2, 1), (0, 0), (99, 2), (-99, 2)])
 def test_image_selection_keeps_nonempty_bhwc_dimension(index, expected):
     images = torch.arange(3, dtype=torch.float32).reshape(3, 1, 1, 1).expand(3, 2, 2, 3)
-    selected = ListItemSelector.execute([images], [index]).result[0]
+    selected = ListItemSelector.execute([images], [index]).result[0][0]
     assert selected.shape == (1, 2, 2, 3)
     assert torch.equal(selected, images[expected:expected + 1])
 

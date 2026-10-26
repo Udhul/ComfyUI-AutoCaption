@@ -8,6 +8,7 @@ image filenames are placeholders. Choose your actual files before queueing.
 | --- | --- |
 | `caption.api.json` | One image → caption and status display. Put `example.png` in the input directory. |
 | `dataset.api.json` | Page of `input/dataset` images → captions and PNGs under `output/captioned-dataset`. Advance `batch_index` to process another page. |
+| `dataset_successful.api.json` | Continue through individual caption errors, select successful rows with one shared index list, and save their aligned captions, filenames, and images. |
 | `prompt_refinement_to_image.api.json` | Prompt list → draft → critique → structured refinement → positive/negative text encoding → sampling, VAE decoding, and image saving. |
 | `image_edit_refinement.api.json` | Source image → caption → requested-change prompt → image-to-image sampling. The original image also reaches VAE Encode. |
 | `reference_groups.api.json` | Two images in one reference group and three in another → one description per group using `per_batch`. |
@@ -44,6 +45,13 @@ Reference groups use native Batch Images to form BHWC tensors; that node aligns
 image dimensions within each group. For a single request with differently sized
 references, use AutoCaption's list batch creator with `inference_mode=grouped`.
 
+The successful-dataset example reads each generation status's `ok` value, converts
+it to BOOLEAN with Text Condition, and obtains a shared INT list from Matching
+Indices. All three selectors use strict bounds to preserve alignment. Failed rows
+are excluded; if none succeed, saving is quietly skipped while status remains
+visible. Success here means the provider returned final text, not that caption
+quality has been verified. Inspect warnings and captions before using the dataset.
+
 The captioning examples default to LM Studio on localhost. Replace its model ID,
 or choose another provider and credential environment variable; see
 [provider setup](../docs/providers.md). Hosted providers ignore unload controls.
@@ -52,7 +60,7 @@ when necessary. Only the final generation stage unloads the server model in the
 refinement examples. See [workflow rules](../docs/workflows.md) and
 [encoder compatibility](../docs/encoders.md) before substituting text encoders.
 
-All five advanced graphs are checked against the real ComfyUI schemas using a
+All six advanced graphs are checked against the real ComfyUI schemas using a
 fixture model-file catalog. Scheduler/encoder handoffs use argument-recording
 CLIP/VAE fixtures; provider requests use loopback fixtures. No model weights,
 LLM inference, or diffusion inference were used to validate these examples.

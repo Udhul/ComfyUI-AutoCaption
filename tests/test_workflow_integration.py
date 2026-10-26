@@ -190,6 +190,51 @@ async def test_mixed_empty_dataset_pages_caption_and_save_valid_siblings(provide
     assert all(len(call["images"]) == 1 for call in requests)
 
 
+async def test_successful_caption_indices_keep_dataset_columns_aligned(provider, tmp_path, monkeypatch):
+    from PIL import Image
+    from autocaption.core.providers import ProviderError
+    from autocaption.nodes import dataset
+    from autocaption.nodes.logic import TextCondition
+    from autocaption.nodes.structured_text import JSONExtract
+    from autocaption.nodes.utils import MatchingIndices, ListItemSelector
+
+    source, destination = tmp_path / "input", tmp_path / "output"
+    source.mkdir()
+    destination.mkdir()
+    for name, size, color in [("a.png", (5, 3), 20), ("b.png", (7, 4), 80), ("c.png", (9, 6), 140)]:
+        Image.new("RGB", size, (color, color, color)).save(source / name)
+    monkeypatch.setattr(dataset.folder_paths, "get_input_directory", lambda: str(source))
+    monkeypatch.setattr(dataset.folder_paths, "get_output_directory", lambda: str(destination))
+    original_generate = provider.generate
+
+    async def fail_middle(self, model_id, prompt, system_prompt, images, parameters):
+        if prompt == "b.png":
+            raise ProviderError("Fixture model rejected this item.")
+        return await original_generate(self, model_id, prompt, system_prompt, images, parameters)
+
+    monkeypatch.setattr(provider, "generate", fail_middle)
+    loaded = await schedule(LoadDataset, folder=[""], batch_size=[3], batch_index=[0])
+    generated = await schedule(Inference, model_proxy=[connection()], prompt=loaded[1], image=loaded[0],
+                               on_error=["continue"], fallback_text=["DO NOT SAVE"])
+    statuses = await schedule(JSONExtract, text=generated[2], pointer=["/ok"],
+                              on_missing=["error"], default_value=[""])
+    matches = await schedule(TextCondition, text=statuses[0], pattern=["true"],
+                             operation=["equals"], case_sensitive=[True])
+    indices = await schedule(MatchingIndices, matches=matches[0])
+    assert indices == [[0, 2]]
+
+    selected = [await schedule(ListItemSelector, input_data=values, index=indices[0], out_of_range=["error"])
+                for values in (loaded[1], generated[0], loaded[0])]
+    saved = await schedule(dataset.SaveDataset, filenames=selected[0][0], captions=selected[1][0],
+                           images=selected[2][0], folder=["captions"])
+    assert saved == [["captions/a.txt", "captions/c.txt"], ["saved", "saved"]]
+    assert (destination / "captions/c.txt").read_text() == "caption:c.png"
+    assert not (destination / "captions/b.txt").exists()
+    assert not (destination / "captions/b.png").exists()
+    with Image.open(destination / "captions/c.png") as image:
+        assert image.size == (9, 6) and image.getpixel((0, 0)) == (140, 140, 140)
+
+
 @pytest.mark.parametrize("encoder_type,image_key", [
     (TextEncodeQwenImageEdit, "image"),
     (TextEncodeQwenImageEditPlus, "image1"),
@@ -271,7 +316,7 @@ async def test_shared_native_clip_routes_generated_text_back_to_same_encoder(mon
 @pytest.mark.parametrize("filename", [
     "prompt_refinement_to_image.api.json", "image_edit_refinement.api.json",
     "reference_groups.api.json", "qwen_edit_conditioning.api.json",
-    "native_shared_encoder.api.json",
+    "native_shared_encoder.api.json", "dataset_successful.api.json",
 ])
 async def test_advanced_examples_validate_against_real_node_schemas(filename, package, monkeypatch, tmp_path):
     """Validate graph wiring with a fixture filename catalog, never model loading."""
