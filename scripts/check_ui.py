@@ -61,12 +61,39 @@ async def check(url, executable):
             }''')
             assert models == {'selected': 'vision-a', 'choices': ['vision-a', 'vision-b']}
             assert len(discovery_requests) == 1
+            # A saved, unavailable model remains usable; a failed refresh must
+            # not replace either its ID or its list of choices.
+            await page.evaluate("uiCheck.loader.widgets.find(w=>w.name==='model').value='saved-offline'")
+            retained = await page.evaluate('''async () => {
+                const {loader}=uiCheck; await loader.widgets.find(w=>w.name==='Refresh models').callback();
+                const model=loader.widgets.find(w=>w.name==='model');
+                return {selected:model.value, choices:Array.from(model.options.values)};
+            }''')
+            assert retained == {'selected': 'saved-offline', 'choices': ['saved-offline', 'vision-a', 'vision-b']}
+            await page.unroute('**/autocaption/models')
+            await page.route('**/autocaption/models', lambda route: route.fulfill(
+                status=502, json={'error': 'Fixture unavailable'}))
+            failed = await page.evaluate('''async () => {
+                const {loader}=uiCheck; await loader.widgets.find(w=>w.name==='Refresh models').callback();
+                const model=loader.widgets.find(w=>w.name==='model');
+                return {selected:model.value, choices:Array.from(model.options.values)};
+            }''')
+            assert failed == retained
             growth = await page.evaluate('''async () => {
                 const {batch,text}=uiCheck;
                 for(let i=0;i<50;i++){text.connect(0,batch,i); await new Promise(r=>setTimeout(r,0));}
                 return {count:batch.inputs.length,last:batch.inputs.at(-1).name,type:String(batch.outputs[0].type)};
             }''')
             assert growth == {'count': 50, 'last': 'inputs.input49', 'type': 'STRING'}
+            reconnect = await page.evaluate('''async () => {
+                const {batch,text,add}=uiCheck;
+                text.disconnectOutput(0); await new Promise(r=>setTimeout(r,50));
+                const empty=add('EmptyImage'); empty.connect(0,batch,0);
+                await new Promise(r=>setTimeout(r,50));
+                const invalid=text.connect(0,batch,1);
+                return {count:batch.inputs.length,type:String(batch.outputs[0].type),rejected:!invalid};
+            }''')
+            assert reconnect == {'count': 2, 'type': 'IMAGE', 'rejected': True}, reconnect
             # Queue only synthetic image operations. Native previews receive the
             # actual IMAGE and MASK outputs, with no sampler or model node.
             previews = await page.evaluate('''async () => {
@@ -85,6 +112,7 @@ async def check(url, executable):
             await page.wait_for_function("uiCheck.previews.every(n=>n.imgs?.[0]?.naturalWidth===64)", timeout=30000)
             assert not errors, errors
             print(json.dumps({'text': metrics, 'models': models, 'autogrow': growth,
+                              'saved_model_failure_preservation': 'passed', 'reconnect': reconnect,
                               'native_image_and_mask_previews': 'passed', 'browser_errors': errors}))
         finally:
             await browser.close()

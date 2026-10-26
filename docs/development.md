@@ -76,7 +76,9 @@ PYTHONPATH=work/browser-deps ../runtime/venv/bin/python scripts/check_ui.py --ch
 ```
 
 With the CPU server running, this verifies long-text scrolling/restoration,
-fixture model discovery, 50 expandable inputs, and native IMAGE/MASK previews.
+fixture model discovery and failure preservation, 50 expandable inputs,
+disconnect/reconnect type changes, incompatible-connection rejection, and native
+IMAGE/MASK previews.
 It queues only synthetic image/annotation operations, never model inference.
 The browser creates its own temporary session; it does not edit an open user tab.
 

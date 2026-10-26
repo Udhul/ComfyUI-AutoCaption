@@ -392,7 +392,8 @@ async def test_advanced_examples_validate_against_real_node_schemas(filename, pa
 async def test_generic_batches_preserve_native_conditioning_objects(batch_node):
     from autocaption.nodes import utils
     node = getattr(utils, batch_node)
-    first = [[torch.ones(1, 2, 3), {'pooled_output': torch.ones(1, 3)}]]
+    first = [[torch.ones(1, 2, 3), {'pooled_output': torch.ones(1, 3)}],
+             [torch.full((1, 4, 3), 2.0), {'area': (2, 2, 0, 0)}]]
     second = [[torch.zeros(1, 2, 3), {'pooled_output': torch.zeros(1, 3)}]]
     inputs = {'inputs.input0': [first], 'inputs.input1': [second]} if batch_node == 'BatchCreatorExpanding' else {'input_1': [first], 'input_2': [second]}
     batched = await schedule(node, **inputs)
@@ -405,7 +406,11 @@ async def test_generic_batches_preserve_native_conditioning_objects(batch_node):
         assert conditioned[0][0][0][0] is first[0][0]
         assert conditioned[0][0][0][1]['strength'] == 0.5
         assert conditioned[0][0][0][1]['pooled_output'] is first[0][1]['pooled_output']
+        assert len(conditioned[0][0]) == 2
+        assert conditioned[0][0][1][0] is first[1][0]
+        assert conditioned[0][0][1][1]['strength'] == 0.5
         assert 'strength' not in first[0][1]
+        assert 'strength' not in first[1][1]
 
 
 async def test_selector_preserves_latent_dictionary_and_mask_batch_axes():
@@ -424,3 +429,26 @@ async def test_selector_preserves_latent_dictionary_and_mask_batch_axes():
     images = await schedule(MaskToImage, mask=selected[0])
     assert [tuple(image.shape) for image in images[0]] == [(1, 3, 5, 3)] * 2
     assert [float(image[0, 0, 0, 0]) for image in images[0]] == [1.0, 0.0]
+
+
+@pytest.mark.parametrize('value', [[], [{'nested': [1, 2]}], ('opaque', {'data': []}),
+                                  {'metadata': {'values': []}}, 'caption', 7, 0.25, True])
+async def test_generic_list_pipeline_preserves_socket_value_boundaries(value):
+    from autocaption.nodes.utils import BatchCreatorExpanding, ListItemSelector
+    batched = await schedule(BatchCreatorExpanding, **{'inputs.input0': [value], 'inputs.input1': [value]})
+    assert len(batched[0]) == 2 and all(item is value for item in batched[0])
+    selected = await schedule(ListItemSelector, input_data=batched[0], index=[1, 0, 1], out_of_range=['error'])
+    assert len(selected[0]) == 3 and all(item is value for item in selected[0])
+    single = await schedule(ListItemSelector, input_data=[value], index=[0], out_of_range=['error'])
+    assert len(single[0]) == 1 and single[0][0] is value
+
+
+async def test_shared_clip_can_be_routed_through_generic_nodes_to_native_encode():
+    from autocaption.nodes.utils import BatchCreatorExpanding, ListItemSelector
+    first, second = EncoderSpy(), EncoderSpy()
+    batched = await schedule(BatchCreatorExpanding, **{'inputs.input0': [first], 'inputs.input1': [second]})
+    selected = await schedule(ListItemSelector, input_data=batched[0], index=[1, 0])
+    encoded = await schedule(comfy_nodes.CLIPTextEncode, clip=selected[0], text=['second clip', 'first clip'])
+    assert [item[0][1]['fixture_prompt'] for item in encoded[0]] == ['second clip', 'first clip']
+    assert [call['text'] for call in first.calls] == ['first clip']
+    assert [call['text'] for call in second.calls] == ['second clip']

@@ -2,6 +2,21 @@
 
 ## Generation and batches
 
+Each socket value travels inside ComfyUI's outer execution list. The value's
+own structure is a separate contract:
+
+| Socket | One value | Generic batch/selector behavior |
+| --- | --- | --- |
+| STRING, BOOLEAN, INT, FLOAT | Python scalar of the declared type | Preserve each value and order |
+| IMAGE | Floating tensor `[B,H,W,C]` | A single tensor selects frames with the batch axis retained; multiple entries select whole tensors |
+| MASK | Floating tensor `[B,H,W]` | Same selection rule as IMAGE |
+| CONDITIONING | List of tensor/metadata pairs | Preserve the complete list, including multiple conditioning regions |
+| LATENT | Dictionary containing `samples` and optional metadata | Preserve the dictionary; use native Latent From Batch for its samples |
+| CLIP / model connection | Native CLIP object / AutoCaption connection handle | Preserve the object; Generate accepts exactly one connection |
+
+An empty list-valued socket object is not an empty execution list. Text-specific
+nodes normalize nested text; generic nodes must not flatten arbitrary objects.
+
 **Model Connection → Generate / Caption → Show Text** is enough for text or
 vision. Connect a ComfyUI IMAGE to Generate for captions. One connection can feed
 many generators with different prompts, settings, and image inputs.
