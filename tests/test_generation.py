@@ -353,3 +353,116 @@ async def test_manual_unload_ignores_malformed_optional_instance_metadata(backen
     result = await UnloadModel.execute([handle()], ["caption"])
     assert "Unloaded" in result.result[1]
     assert backend.events == [("unload", "instance")]
+
+
+async def test_ollama_local_validation_failure_does_not_unload_an_unused_model(backend):
+    with pytest.raises(ValueError, match="nonempty prompt"):
+        await Inference.execute(handle("ollama", "server_default"), " ", unload_after_execution=True)
+    assert backend.events == []
+    result = await Inference.execute(handle("ollama", "server_default"), "caption",
+                                    image=torch.full((1, 2, 2, 3), float("nan")),
+                                    unload_after_execution=True, on_error="continue")
+    assert backend.events == []
+    status = json.loads(result.result[2][0])
+    assert not status["ok"] and status["warnings"] == []
+
+
+async def test_ollama_completed_request_failure_still_unloads_the_used_model(backend, monkeypatch):
+    async def failed(self, model_id, *args):
+        self.last_model_id = model_id
+        raise ProviderError("fixture completed request failure", status=400)
+
+    monkeypatch.setattr(backend, "generate", failed)
+    with pytest.raises(ProviderError, match="completed request failure"):
+        await Inference.execute(handle("ollama", "server_default"), "caption", unload_after_execution=True)
+    assert backend.events == [("unload", "test")]
+
+
+async def test_same_endpoint_keeps_whole_batches_and_cleanup_serialized(backend, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    generate = backend.generate
+
+    async def paused(self, model_id, prompt, *args):
+        if prompt == "first":
+            started.set()
+            await release.wait()
+        return await generate(self, model_id, prompt, *args)
+
+    monkeypatch.setattr(backend, "generate", paused)
+    first = asyncio.create_task(Inference.execute(handle(), ["first", "first-next"], unload_after_execution=True))
+    await asyncio.wait_for(started.wait(), 1)
+    second = asyncio.create_task(Inference.execute(handle(), ["second", "second-next"], unload_after_execution=True))
+    try:
+        # Exceed a lock polling interval: contention must wait, not fail or load.
+        await asyncio.sleep(0.15)
+        assert backend.events == ["load"]
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second), 1)
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+    events = [event[2] if isinstance(event, tuple) and event[0] == "generate" else event for event in backend.events]
+    assert events == ["load", "first", "first-next", ("unload", "instance"),
+                      "load", "second", "second-next", ("unload", "instance")]
+
+
+async def test_cancelled_waiter_neither_touches_server_nor_poisons_endpoint_lock(backend, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    generate = backend.generate
+
+    async def paused(self, *args):
+        started.set()
+        await release.wait()
+        return await generate(self, *args)
+
+    monkeypatch.setattr(backend, "generate", paused)
+    first = asyncio.create_task(Inference.execute(handle(), "active", unload_after_execution=True))
+    await asyncio.wait_for(started.wait(), 1)
+    waiting = asyncio.create_task(Inference.execute(handle(), "cancelled", unload_after_execution=True))
+    try:
+        await asyncio.sleep(0.15)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert backend.events == ["load"]
+    finally:
+        release.set()
+        await asyncio.gather(first, waiting, return_exceptions=True)
+    await asyncio.wait_for(Inference.execute(handle(), "later", unload_after_execution=True), 1)
+    assert backend.events.count("load") == 2
+    assert backend.events.count(("unload", "instance")) == 2
+    assert [event[2] for event in backend.events if isinstance(event, tuple) and event[0] == "generate"] == ["active", "later"]
+
+
+async def test_native_cache_keeps_distinct_generate_nodes_independent(monkeypatch):
+    import nodes
+    from autocaption.nodes.legacy.lms import LMStudioCaptioner
+    from comfy_execution.caching import CacheKeySetInputSignature
+    from comfy_execution.graph import DynamicPrompt
+
+    class Unchanged:
+        async def get(self, node_id):
+            return False
+
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "AutoCaptionModelLoader", ModelLoader)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "AutoCaptionInference", Inference)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "AutoCaptionLMStudioCaptioner", LMStudioCaptioner)
+    ModelLoader.INPUT_TYPES()
+    Inference.INPUT_TYPES()
+    LMStudioCaptioner.INPUT_TYPES()
+    graph = DynamicPrompt({
+        "model": {"class_type": "AutoCaptionModelLoader", "inputs": {"provider": "openai_compatible", "model": "fixture"}},
+        "first": {"class_type": "AutoCaptionInference", "inputs": {"model_proxy": ["model", 0], "prompt": "same"}},
+        "second": {"class_type": "AutoCaptionInference", "inputs": {"model_proxy": ["model", 0], "prompt": "same"}},
+        "legacy_first": {"class_type": "AutoCaptionLMStudioCaptioner", "inputs": {"model_name": "fixture [llm]", "message": "same"}},
+        "legacy_second": {"class_type": "AutoCaptionLMStudioCaptioner", "inputs": {"model_name": "fixture [llm]", "message": "same"}},
+    })
+    node_ids = ["model", "first", "second", "legacy_first", "legacy_second"]
+    keys = CacheKeySetInputSignature(graph, node_ids, Unchanged())
+    await keys.add_keys(node_ids)
+    assert keys.get_data_key("first") != keys.get_data_key("second")
+    assert keys.get_data_key("legacy_first") != keys.get_data_key("legacy_second")
+    # A new queue still reuses an unchanged node's prior successful result.
+    next_queue = CacheKeySetInputSignature(graph, node_ids, Unchanged())
+    await next_queue.add_keys(node_ids)
+    assert keys.get_data_key("first") == next_queue.get_data_key("first")

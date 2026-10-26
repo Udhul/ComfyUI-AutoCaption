@@ -39,7 +39,7 @@ async def interruptible_lock(lock):
         try:
             await asyncio.wait_for(lock.acquire(), timeout=0.1)
             break
-        except TimeoutError:
+        except asyncio.TimeoutError:
             continue
     try:
         model_management.throw_exception_if_processing_interrupted()
@@ -121,7 +121,7 @@ async def model_session(handle, release_comfy_models=False, unload_after=False):
                     note = "Server completion is unknown after interruption or transport loss; automatic unload was skipped."
                     session.warnings.append(note)
                     logger.warning("AutoCaption: %s", note)
-                elif acquired or session.used or config.provider == "ollama":
+                elif acquired or session.used:
                     try:
                         # A local preprocessing interrupt must not cancel safe
                         # cleanup. The provider still enforces its HTTP timeout.
@@ -130,7 +130,7 @@ async def model_session(handle, release_comfy_models=False, unload_after=False):
                         note = f"Model unload failed: {exc}"
                         session.warnings.append(note)
                         logger.warning("AutoCaption: %s", note)
-                else:
+                elif config.provider == "lmstudio":
                     session.warnings.append("No LM Studio instance ID was returned; no model was unloaded.")
 
 

@@ -12,6 +12,8 @@ import requests
 
 from comfy_api.latest import io
 from ...core.images import image_data_url, image_items
+from ...core.http import bearer_headers, environment_proxy
+from ...core.json_utils import parse_json
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +33,12 @@ def silence_lms_logs(level=logging.CRITICAL):
         sdk_logger.setLevel(previous_level)
 
 
-def _get_base_url(host: str, port: int | str) -> str:
-    """Build the legacy LM Studio REST endpoint."""
+def _get_base_url(host: str, port: int) -> str:
+    """Build a legacy endpoint without accepting URL credentials or path injection."""
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}|\[[A-Fa-f0-9:]+\]", host):
+        raise ValueError("Enter a hostname or bracketed IPv6 address, without credentials or a URL path.")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("LM Studio port must be an integer from 1 to 65535.")
     return f"http://{host}:{port}/api/v0"
 
 
@@ -220,6 +226,7 @@ class LMStudioCaptioner(io.ComfyNode):
             ],
             hidden=[io.Hidden.unique_id],
             is_input_list=True,
+            not_idempotent=True,
         )
 
     @classmethod
@@ -237,7 +244,7 @@ class LMStudioCaptioner(io.ComfyNode):
         model_value = _coerce_scalar(model_name)
         model_name, model_type = _extract_model_metadata(model_value)
         host_value = _coerce_scalar(host)
-        host = (host_value or "").strip()
+        host = host_value.strip() if isinstance(host_value, str) else host_value
         port = _coerce_scalar(port)
         image = IMAGE
         
@@ -253,8 +260,10 @@ class LMStudioCaptioner(io.ComfyNode):
                     isinstance(entry, dict) and "message" in entry for entry in input_types
                 ) or ("message" in input_types)
 
-        if not host:
-            return "Host must be provided."
+        try:
+            _get_base_url(host, port)
+        except ValueError as exc:
+            return str(exc)
         if model_name in [NO_MODELS_OPTION, NO_CONNECTION_OPTION, ""]:
             return (
                 f"LM Studio integration not ready on port {port}. "
@@ -288,13 +297,16 @@ class LMStudioCaptioner(io.ComfyNode):
         IMAGE=None,
     ) -> io.NodeOutput:
         host = _coerce_scalar(host)
-        host = (host or "").strip()
+        host = host.strip() if isinstance(host, str) else host
         port = _coerce_scalar(port)
         temperature = _coerce_scalar(temperature)
         seed = _coerce_scalar(seed)
         unload_model = _coerce_scalar(unload_model)
         offload_models = _coerce_scalar(offload_models)
         inference_mode = _coerce_scalar(inference_mode)
+        base_url = _get_base_url(host, port)
+        # Validate credentials before saving configuration or releasing local models.
+        bearer_headers("LM_API_TOKEN")
         save_config_settings(host, port)
 
         model_value = _coerce_scalar(model_name)
@@ -305,7 +317,6 @@ class LMStudioCaptioner(io.ComfyNode):
             )
 
         results = []
-        base_url = _get_base_url(host, port)
         images = cls._normalize_images(IMAGE)
         messages = cls._normalize_messages(message)
         
@@ -341,9 +352,11 @@ class LMStudioCaptioner(io.ComfyNode):
                     status = getattr(response, "status_code", 200)
                     completion_uncertain = status == 408 or status >= 500
                     model_management.throw_exception_if_processing_interrupted()
+                    if 300 <= status < 400:
+                        raise RuntimeError("LM Studio redirected the request; it was not replayed. Configure the final server host and port.")
                     response.raise_for_status()
                     try:
-                        data = response.json()
+                        data = parse_json(response.text)
                     except ValueError:
                         completion_uncertain = True
                         raise RuntimeError("LM Studio returned invalid JSON; request completion is unknown. Check its server logs.") from None
@@ -381,7 +394,17 @@ class LMStudioCaptioner(io.ComfyNode):
         checks its completion status before propagating a later interruption.
         """
         model_management.throw_exception_if_processing_interrupted()
-        return requests.post(url, json=payload, timeout=(10, 120))
+        headers = bearer_headers("LM_API_TOKEN")
+        proxy = environment_proxy(url)
+        with requests.Session() as session:
+            session.trust_env = False
+            # Keep explicit proxy and CA configuration while disabling implicit
+            # destination credentials and redirects that could replay a POST.
+            return session.post(
+                url, json=payload, headers=headers, timeout=(10, 120), allow_redirects=False,
+                proxies={"http": proxy, "https": proxy} if proxy else {},
+                verify=os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True,
+            )
 
     @staticmethod
     def _caption_text(data):
@@ -481,8 +504,8 @@ class LMStudioCaptioner(io.ComfyNode):
             with silence_lms_logs():
                 client.llm.unload(model_name)
             logger.info("LMS: Unloaded model %s via SDK fallback.", model_name)
-        except Exception as exc:
-            logger.warning("LMS: SDK unload fallback failed for %s: %s", model_name, exc)
+        except Exception:
+            logger.warning("LMS: SDK unload failed. Check the server and optional SDK installation; use the modern LM Studio nodes for authenticated lifecycle control.")
 
 
 def _extract_model_metadata(option: str | None) -> tuple[str, str | None]:

@@ -110,7 +110,7 @@ def test_legacy_cleanup_runs_after_request_completion_on_cancel(monkeypatch):
             raise lms.model_management.InterruptProcessingException()
 
     monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
-    monkeypatch.setattr(lms.requests, "post", post)
+    monkeypatch.setattr(lms.requests.Session, "post", staticmethod(post))
     monkeypatch.setattr(lms.model_management, "processing_interrupted", lambda: False)
     monkeypatch.setattr(lms.model_management, "throw_exception_if_processing_interrupted", check_interrupt)
     monkeypatch.setattr(lms.LMStudioCaptioner, "_unload_model", lambda *_: events.append("unload"))
@@ -176,7 +176,7 @@ def test_legacy_uncertain_server_completion_never_races_unload(monkeypatch, fail
         return response
 
     monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
-    monkeypatch.setattr(lms.requests, "post", post)
+    monkeypatch.setattr(lms.requests.Session, "post", staticmethod(post))
     monkeypatch.setattr(lms.LMStudioCaptioner, "_unload_model", lambda *_: events.append("unload"))
     with pytest.raises(RuntimeError, match="completion is unknown") as exc:
         lms.LMStudioCaptioner.execute(
@@ -203,7 +203,7 @@ def test_legacy_known_completed_errors_still_unload(monkeypatch, failure):
         return response
 
     monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
-    monkeypatch.setattr(lms.requests, "post", post)
+    monkeypatch.setattr(lms.requests.Session, "post", staticmethod(post))
     monkeypatch.setattr(lms.LMStudioCaptioner, "_unload_model", lambda *_: events.append("unload"))
     with pytest.raises(RuntimeError):
         lms.LMStudioCaptioner.execute(
@@ -239,7 +239,7 @@ def test_legacy_successful_batch_keeps_order_and_unloads_once(monkeypatch):
         return response
 
     monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
-    monkeypatch.setattr(lms.requests, "post", post)
+    monkeypatch.setattr(lms.requests.Session, "post", staticmethod(post))
     monkeypatch.setattr(lms.LMStudioCaptioner, "_unload_model", lambda host, port, name: events.append(("unload", name)))
     result = lms.LMStudioCaptioner.execute(
         model_name=["example [vlm]"], message=["first", "second"], temperature=[0.7], seed=[0],

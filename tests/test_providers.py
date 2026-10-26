@@ -3,6 +3,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -617,6 +619,93 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(ProviderError) as discovery:
                         await provider.list_models()
                     self.assertFalse(discovery.exception.request_may_be_running)
+
+    async def test_http_strict_json_failures_are_safe_and_mark_post_uncertain(self):
+        depth = 20000
+        for body in ('{"choices":[],"choices":[]}', '{"usage":{"tokens":NaN}}',
+                     '{"usage":{"tokens":1e999}}', '[' * depth + '0' + ']' * depth):
+            async def response(request):
+                return web.Response(text=body, content_type="application/json")
+
+            with self.subTest(body_kind=body[:20]):
+                async with http_fixture(response) as url:
+                    provider = Provider(ModelConfig("openai_compatible", url, "fixture"))
+                    with self.assertRaisesRegex(ProviderError, "invalid JSON") as caught:
+                        await provider.generate("fixture", "private prompt", "", [])
+                    self.assertTrue(caught.exception.request_may_be_running)
+                    self.assertNotIn("private prompt", str(caught.exception))
+
+    async def test_control_character_credentials_fail_safely_before_http(self):
+        for control in ("\x1f", "\x7f", "\t"):
+            transport = Transport({"data": []})
+            with self.subTest(control=repr(control)), patch.dict(os.environ, {"CAPTION_TEST_KEY": "private" + control + "key"}):
+                with self.assertRaisesRegex(ProviderError, "control character") as caught:
+                    await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
+                self.assertNotIn("private", str(caught.exception))
+                self.assertEqual(transport.calls, [])
+
+    async def test_non_ascii_credentials_fail_safely_before_http(self):
+        transport = Transport({"data": []})
+        with patch.dict(os.environ, {"CAPTION_TEST_KEY": "private\u2603key"}):
+            with self.assertRaisesRegex(ProviderError, "ASCII") as caught:
+                await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(transport.calls, [])
+
+    async def test_destination_netrc_cannot_supply_or_override_selected_credentials(self):
+        observed = []
+
+        async def response(request):
+            observed.append(request.headers.get("Authorization"))
+            return web.json_response({"choices": [{"message": {"content": "caption"}}]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            credentials = Path(directory) / "fixture.netrc"
+            credentials.write_text("machine 127.0.0.1 login unrelated password private-netrc-fixture\n")
+            async with http_fixture(response) as url:
+                for key in ("", "selected-api-fixture"):
+                    with patch.dict(os.environ, {"NETRC": str(credentials), "AUTOCAPTION_TEST_KEY": key,
+                                                 "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+                        provider = Provider(ModelConfig("openai_compatible", url, "fixture", "AUTOCAPTION_TEST_KEY"))
+                        result = await provider.generate("fixture", "hello", "", [])
+                        self.assertEqual(result.text, "caption")
+        self.assertEqual(observed, [None, "Bearer selected-api-fixture"])
+
+    async def test_explicit_environment_proxy_and_proxy_credentials_are_preserved(self):
+        observed = []
+
+        async def proxy(request):
+            observed.append((request.raw_path, request.headers.get("Authorization"),
+                             request.headers.get("Proxy-Authorization")))
+            return web.json_response({"choices": [{"message": {"content": "proxied caption"}}]})
+
+        async with http_fixture(proxy) as url:
+            proxy_url = url.replace("http://", "http://proxy-user:proxy-pass@", 1)
+            with patch.dict(os.environ, {"HTTP_PROXY": proxy_url, "http_proxy": proxy_url,
+                                         "NO_PROXY": "", "no_proxy": "", "AUTOCAPTION_TEST_KEY": "selected-key"}):
+                provider = Provider(ModelConfig("openai_compatible", "http://model.fixture.invalid/v1",
+                                                "fixture", "AUTOCAPTION_TEST_KEY"))
+                result = await provider.generate("fixture", "hello", "", [])
+                self.assertEqual(result.text, "proxied caption")
+        self.assertEqual(observed, [("http://model.fixture.invalid/v1/chat/completions", "Bearer selected-key",
+                                     "Basic cHJveHktdXNlcjpwcm94eS1wYXNz")])
+
+    async def test_malformed_display_names_fall_back_to_ids_without_exposing_objects(self):
+        for name, data in (
+            ("lmstudio", {"models": [{"key": "model", "type": "llm", "display_name": {"private": "metadata"}}]}),
+            ("ollama", {"models": [{"model": "model", "name": ["private", "metadata"]}]}),
+            ("anthropic", {"data": [{"id": "model", "display_name": {"private": "metadata"}}]}),
+        ):
+            with self.subTest(provider=name):
+                models = await Provider(ModelConfig(name), Transport(data)).list_models()
+                self.assertEqual([(model.id, model.name) for model in models], [("model", "model")])
+
+    async def test_completed_ollama_generation_error_retains_exact_cleanup_target(self):
+        provider = Provider(ModelConfig("ollama", model="fixture"), Transport(ProviderError("completed rejection", 400)))
+        provider._models["fixture"] = ModelInfo("fixture")
+        with self.assertRaises(ProviderError):
+            await provider.generate("fixture", "hello", "", [])
+        self.assertEqual(provider.last_model_id, "fixture")
 
 
 if __name__ == "__main__":

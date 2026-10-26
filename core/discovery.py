@@ -5,6 +5,7 @@ import re
 
 from aiohttp import web
 
+from .json_utils import parse_json
 from .providers import ModelConfig, Provider, ProviderError
 
 PROVIDERS = {"lmstudio", "openai", "openai_compatible", "anthropic", "ollama"}
@@ -16,7 +17,7 @@ async def discover_models(request):
     if request.content_type != "application/json":
         return web.json_response({"models": [], "error": "Send discovery settings as application/json."}, status=415)
     try:
-        payload = await request.json()
+        payload = await request.json(loads=parse_json)
         if not isinstance(payload, dict):
             raise ValueError("Expected a JSON object.")
         provider = payload.get("provider", "lmstudio")
@@ -47,7 +48,7 @@ async def discover_models(request):
 
     try:
         models = await asyncio.wait_for(client.list_models(), DISCOVERY_TIMEOUT)
-    except TimeoutError:
+    except asyncio.TimeoutError:
         return web.json_response(
             {"models": [], "error": "Model discovery timed out. Check that the server is running and reachable."},
             status=504,
@@ -78,7 +79,7 @@ async def discover_legacy_models(request):
     if request.content_type != "application/json":
         return web.json_response({"models": [], "error": "Send discovery settings as application/json."}, status=415)
     try:
-        payload = await request.json()
+        payload = await request.json(loads=parse_json)
         if not isinstance(payload, dict):
             raise ValueError("Expected an object.")
         host = payload.get("host", "127.0.0.1")

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from .json_utils import parse_json
+from .http import bearer_headers, environment_proxy
 
 
 DEFAULT_URLS = {
@@ -159,6 +160,11 @@ def _capability(value) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _model_name(value, fallback):
+    """Optional display metadata must not leak an arbitrary nested server object."""
+    return value if isinstance(value, str) and value else fallback
+
+
 def _text_blocks(value, block_type: str, field_name: str) -> str:
     return "".join(item[field_name] for item in _items(value)
                    if item.get("type") == block_type and isinstance(item.get(field_name), str))
@@ -240,13 +246,11 @@ class Provider:
             if target_origin != official_origin:
                 raise ProviderError(f"For a custom {self.provider} endpoint, set api_key_env to the environment variable intended for that server. The default hosted API key is not sent to another origin.")
         env = self.config.api_key_env or DEFAULT_KEY_ENVS[self.provider]
-        key = os.environ.get(env, "")
-        headers = {"Content-Type": "application/json"}
-        if "\n" in key or "\r" in key:
-            raise ProviderError(f"The credential in {env} contains a newline. Correct the server environment variable.")
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-        elif self.provider in {"openai", "anthropic"}:
+        try:
+            headers = {"Content-Type": "application/json", **bearer_headers(env)}
+        except ValueError as exc:
+            raise ProviderError(str(exc)) from None
+        if "Authorization" not in headers and self.provider in {"openai", "anthropic"}:
             raise ProviderError(f"Set {env} in the ComfyUI server environment to authenticate {self.provider}.")
         if self.provider == "anthropic":
             headers["anthropic-version"] = ANTHROPIC_VERSION
@@ -288,10 +292,12 @@ class Provider:
             return await self.transport(method, url, headers=headers, json=payload, timeout=self.config.timeout)
         timeout = aiohttp.ClientTimeout(total=self.config.timeout, connect=min(self.config.timeout, 10))
         try:
-            async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-                async with session.request(method, url, headers=headers, json=payload, allow_redirects=False) as response:
+            proxy = environment_proxy(url)
+            async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
+                async with session.request(method, url, headers=headers, json=payload, proxy=proxy,
+                                           allow_redirects=False) as response:
                     try:
-                        data = await response.json(content_type=None)
+                        data = await response.json(content_type=None, loads=parse_json)
                     except (ValueError, UnicodeDecodeError):
                         if response.status >= 300:
                             raise self._error(response.status, {}, method) from None
@@ -301,7 +307,7 @@ class Provider:
                     if not isinstance(data, dict):
                         raise ProviderError(f"{self.provider} returned an unexpected response shape.", request_may_be_running=method == "POST")
                     return data
-        except TimeoutError:
+        except (TimeoutError, asyncio.TimeoutError):
             raise ProviderError(f"{self.provider} request timed out after {self.config.timeout:g}s. Increase timeout or check the server; the request was not replayed.", request_may_be_running=method == "POST") from None
         except aiohttp.ClientError:
             raise ProviderError(f"Cannot reach {self.provider}. Check the base URL, server, and TLS configuration.", request_may_be_running=method == "POST") from None
@@ -310,13 +316,14 @@ class Provider:
         """List available models without loading them or generating tokens."""
         if self.provider == "lmstudio":
             data = await self._request("GET", "/api/v1/models")
-            models = [ModelInfo(item["key"], item.get("display_name") or item["key"],
+            models = [ModelInfo(item["key"], _model_name(item.get("display_name"), item["key"]),
                                 _capability(_mapping(item.get("capabilities")).get("vision")), item)
                       for item in _items(data.get("models"))
                       if isinstance(item.get("key"), str) and item["key"] and item.get("type") == "llm"]
         elif self.provider == "ollama":
             data = await self._request("GET", "/api/tags")
-            models = [ModelInfo(item.get("model") or item.get("name"), item.get("name", ""), metadata=item)
+            models = [ModelInfo(item.get("model") or item.get("name"),
+                                _model_name(item.get("name"), item.get("model")), metadata=item)
                       for item in _items(data.get("models"))
                       if isinstance(item.get("model") or item.get("name"), str) and (item.get("model") or item.get("name"))]
         else:
@@ -330,7 +337,7 @@ class Provider:
                         continue
                     caps = _mapping(item.get("capabilities"))
                     vision = _capability(_mapping(caps.get("image_input")).get("supported"))
-                    models.append(ModelInfo(item["id"], item.get("display_name") or item["id"], vision, item))
+                    models.append(ModelInfo(item["id"], _model_name(item.get("display_name"), item["id"]), vision, item))
                 if self.provider != "anthropic" or not data.get("has_more"):
                     break
                 cursor = data.get("last_id")
@@ -567,6 +574,10 @@ class Provider:
                 body[key] = {**body[key], **value}
             else:
                 body[key] = value
+        if self.provider == "ollama":
+            # Unlike LM Studio, Ollama's selected model ID is already the exact
+            # unload target, including when a completed generation returns an error.
+            self.last_model_id = model_id
         data = await self._request("POST", path, body)
         # Even an empty/refused answer can have loaded a model that needs cleanup.
         if self.provider == "lmstudio":

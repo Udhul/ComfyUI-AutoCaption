@@ -82,6 +82,7 @@ class Inference(io.ComfyNode):
                      io.String.Output("thinking", is_output_list=True),
                      io.String.Output("status", is_output_list=True)],
             is_input_list=True,
+            not_idempotent=True,
         )
 
     @classmethod

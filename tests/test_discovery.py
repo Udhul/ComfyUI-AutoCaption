@@ -17,7 +17,7 @@ class Request:
         self.payload = payload
         self.content_type = content_type
 
-    async def json(self):
+    async def json(self, **kwargs):
         return self.payload
 
 
@@ -149,4 +149,19 @@ def test_discovery_rejects_simple_cross_origin_form_requests(monkeypatch, handle
     configs = stub_provider(monkeypatch, [])
     response = asyncio.run(handler(Request({}, content_type="text/plain")))
     assert response.status == 415
+    assert configs == []
+
+
+@pytest.mark.parametrize("handler", [discovery.discover_models, discovery.discover_legacy_models])
+@pytest.mark.parametrize("body", ['{"provider":"lmstudio","provider":"openai"}',
+                                  '{"port":NaN}', '[' * 2000 + '0' + ']' * 2000])
+async def test_discovery_rejects_ambiguous_or_invalid_json_before_provider_access(monkeypatch, handler, body):
+    configs = stub_provider(monkeypatch, [])
+
+    class RawRequest(Request):
+        async def json(self, *, loads):
+            return loads(body)
+
+    response = await handler(RawRequest(None))
+    assert response.status == 400
     assert configs == []
