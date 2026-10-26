@@ -4,7 +4,7 @@ import json
 
 import pytest
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from autocaption.nodes.structured_render import (
     DataParserLogic,
@@ -172,3 +172,50 @@ def test_empty_annotation_dataset_returns_empty_lists():
     from comfy_execution.graph_utils import ExecutionBlocker
     assert all(isinstance(output[0], ExecutionBlocker) and output[0].message is None
                for output in DrawAnnotations.execute([], ['[]']).result)
+
+
+def test_polygons_clip_at_the_canvas_without_moving_vertices():
+    outside = {"polygon": [[-8, 2], [-2, 2], [-2, 6]]}
+    _, mask, metadata = RendererLogic.render(Image.new("RGB", (8, 8)), DataParserLogic.parse(outside, coord_mode_hint="absolute"))
+    assert mask.getbbox() is None and metadata == []
+    crossing = {"polygon": [[-8, 2], [4, 2], [4, 10]]}
+    _, mask, metadata = RendererLogic.render(Image.new("RGB", (8, 8)), DataParserLogic.parse(crossing, coord_mode_hint="absolute"))
+    expected = Image.new("L", (8, 8))
+    ImageDraw.Draw(expected).polygon([(-8, 2), (4, 2), (4, 10)], fill=255)
+    assert mask.tobytes() == expected.tobytes()
+    assert metadata[0]["coords"] == [(-8, 2), (4, 2), (4, 10)]
+
+
+def test_annotation_controls_broadcast_independently_of_text():
+    rendered = DrawAnnotations.execute(torch.zeros(1, 8, 8, 3), "[2,2,4,4]", ["xyxy", "xywh"], "absolute")
+    assert [mask.sum().item() for mask in rendered.result[1]] == [9, 25]
+    parsed = ParseAnnotationText.execute("[2,2,4,4]", ["xyxy", "xywh"], "absolute").result[0]
+    assert [group[0]["points"] for group in parsed] == [[2, 2, 4, 4], [2, 2, 6, 6]]
+
+
+def test_empty_annotation_text_list_blocks_instead_of_rendering_unannotated_images():
+    from comfy_execution.graph_utils import ExecutionBlocker
+    result = DrawAnnotations.execute(torch.zeros(2, 8, 8, 3), []).result
+    assert all(isinstance(output[0], ExecutionBlocker) for output in result)
+
+
+def test_annotation_batch_can_be_cancelled_between_frames(monkeypatch):
+    from autocaption.nodes import structured_render
+    from comfy.model_management import InterruptProcessingException
+    frames = []
+    original = RendererLogic.render
+
+    def render(image, items):
+        output = original(image, items)
+        frames.append(image)
+        return output
+
+    def interrupt():
+        if frames:
+            raise InterruptProcessingException()
+
+    monkeypatch.setattr(RendererLogic, "render", render)
+    monkeypatch.setattr(structured_render, "throw_exception_if_processing_interrupted", interrupt)
+    with pytest.raises(InterruptProcessingException):
+        DrawAnnotations.execute(torch.zeros(3, 8, 8, 3), "[]")
+    assert len(frames) == 1

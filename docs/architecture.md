@@ -5,7 +5,8 @@ list semantics, progress, and workflow outputs. `core/providers.py` owns REST
 serialization, model metadata, parameter compatibility, and HTTP errors.
 `core/model.py` owns execution-scoped resource ordering; `core/images.py` owns
 provider image encoding. `core/encoders.py` reads existing sharded checkpoints
-through native ComfyUI encoders. Discovery has a small server route and an explicit
+through native ComfyUI encoders. `core/json_utils.py` supplies strict JSON parsing
+for configuration and structured outputs. Discovery has a small server route and an explicit
 frontend refresh action because endpoints differ per node.
 
 ## Reuse boundaries
@@ -44,7 +45,9 @@ Pure nodes need no extra input hashing, especially no CPU copies of image
 batches for fingerprints. Dataset and sharded encoder loading fingerprint source file metadata;
 Save Dataset and Unload Model intentionally execute whenever queued.
 
-Generation preserves aligned result/thinking/status lists. Empty source branches
+Generation preserves aligned result/thinking/status lists. List-producing sources
+combine their requested items/pages before treating the whole result as empty.
+Empty source branches
 use ComfyUI's silent ExecutionBlocker so a nonempty downstream model input cannot
 accidentally cause execution against an empty text list.
 

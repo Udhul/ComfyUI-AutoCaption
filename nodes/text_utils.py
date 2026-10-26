@@ -12,8 +12,10 @@ def _normalize_list(value):
 
 
 def _scalar(value, default=""):
-    """Read a widget value from ComfyUI's list-input wrapper."""
+    """Read one join separator without silently discarding linked values."""
     if isinstance(value, (list, tuple)):
+        if len(value) > 1:
+            raise ValueError("Text Joiner accepts one separator for the whole text list.")
         return value[0] if value else default
     return default if value is None else value
 

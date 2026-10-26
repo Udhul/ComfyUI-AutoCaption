@@ -3,6 +3,7 @@
 import gc
 import hashlib
 import json
+import os
 from types import SimpleNamespace
 import weakref
 
@@ -87,13 +88,26 @@ def test_index_and_shard_changes_invalidate_cache(roots):
     assert first != second
     shard = next(path.parent.glob("*.safetensors"))
     stat = shard.stat()
-    import os
     os.utime(shard, ns=(stat.st_atime_ns, stat.st_mtime_ns+1000000))
     assert second != encoders.source_fingerprint(name)
     third = encoders.source_fingerprint(name)
     config = path.parent / "config.json"
     config.write_text('{"architectures": []}')
     assert third != encoders.source_fingerprint(name)
+
+
+def test_replacing_shard_invalidates_cache_when_size_and_mtime_are_preserved(roots):
+    name, index = checkpoint(roots)
+    shard = next(index.parent.glob("*.safetensors"))
+    original = shard.stat()
+    first = encoders.source_fingerprint(name)
+    replacement = index.parent / "replacement.safetensors"
+    replacement.write_bytes(shard.read_bytes())
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    os.replace(replacement, shard)
+    assert shard.stat().st_size == original.st_size
+    assert shard.stat().st_mtime_ns == original.st_mtime_ns
+    assert first != encoders.source_fingerprint(name)
 
 
 @pytest.mark.parametrize("name", ["../model.safetensors.index.json", "/model.safetensors.index.json", "C:/model.safetensors.index.json", "folder\\model.safetensors.index.json", "model.bin", "bad\x00.safetensors.index.json"])
@@ -177,6 +191,45 @@ def test_unsupported_native_architecture_stops_before_model_allocation(roots, mo
     monkeypatch.setattr(sd, "load_text_encoder_state_dicts", lambda **kwargs: pytest.fail("must not allocate unknown models"))
     with pytest.raises(ValueError, match="does not recognize"):
         encoders.load_sharded_encoder(name, "qwen_image")
+
+
+@pytest.mark.parametrize("tensors", [
+    {"model.visual.deepstack_merger_list.0.norm.weight": torch.zeros(128)},
+    {"model.layers.0.post_attention_layernorm.weight": torch.zeros(())},
+])
+def test_malformed_native_signature_reports_checkpoint_error(roots, monkeypatch, tensors):
+    name, _ = checkpoint(roots, [tensors])
+    monkeypatch.setattr(sd, "load_text_encoder_state_dicts", lambda **kwargs: pytest.fail("must not allocate malformed models"))
+    with pytest.raises(ValueError, match="incomplete or malformed architecture"):
+        encoders.load_sharded_encoder(name, "qwen_image")
+
+
+@pytest.mark.parametrize("replace_first_after", [1, 2])
+def test_shards_changed_during_loading_are_rejected_and_released(roots, monkeypatch, replace_first_after):
+    name, index = checkpoint(roots)
+    first = next(index.parent.glob("*00001*.safetensors"))
+    actual = utils.load_torch_file
+    references = []
+    count = 0
+
+    def load(*args, **kwargs):
+        nonlocal count
+        values = actual(*args, **kwargs)
+        references.extend(weakref.ref(value) for value in values.values())
+        count += 1
+        if count == replace_first_after:
+            replacement = index.parent / "replacement.safetensors"
+            replacement.write_bytes(first.read_bytes())
+            os.replace(replacement, first)
+        return values
+
+    monkeypatch.setattr(utils, "load_torch_file", load)
+    with pytest.raises(ValueError, match="changed while loading") as error:
+        encoders.load_sharded_state_dict(name)
+    assert error.value.__traceback__ is not None
+    gc.collect()
+    assert len(references) == replace_first_after
+    assert all(reference() is None for reference in references)
 
 
 def test_cancel_between_shards_releases_loaded_dictionary(roots, monkeypatch):

@@ -19,6 +19,9 @@ the resulting items but never creates extra requests. Grouped mode accepts one
 value for each control. Model connection, mode, error policy, and memory toggles
 must be single values per node.
 
+Consecutive variations of the same image group reuse its PNG preparation within
+that execution. Only one prepared group is retained; there is no persistent image cache.
+
 An absent image input is text-only. A connected empty image/prompt/control list
 quietly skips downstream work with ComfyUI's native execution blocker, without
 contacting a provider or invoking a text encoder. An empty group among nonempty
@@ -32,6 +35,8 @@ Text Adder. Format Text uses named inputs such as `{a}`; escape literal JSON bra
 as `{{` and `}}` there. Generate's template has only the `{prompt}` substitution.
 Generation Settings is optional; [provider controls](providers.md) documents its
 JSON contract. Generate's explicit temperature/seed override matching JSON fields.
+Only `-1` selects the default sampling value. Invalid controls and ambiguous JSON
+fail before provider or memory operations; they are not silently treated as defaults.
 
 The three outputs are aligned STRING lists: final result, separate thinking
 when returned by the provider, and JSON status. Status contains `ok`, `index`,
@@ -74,14 +79,17 @@ model for refinement and conditioning when that architecture supports generation
 
 ## Datasets
 
-Load Dataset reads a relative folder beneath ComfyUI's input directory. It sorts
+Load Dataset reads one relative folder beneath ComfyUI's input directory. It sorts
 filenames deterministically, optionally scans subfolders, skips images with an
 existing sidecar if requested, and selects `batch_size` / `batch_index`. Every
 IMAGE list entry is a one-image BHWC tensor, preserving different dimensions.
-Filename and existing-caption STRING lists stay aligned. An empty page quietly
-skips downstream work; source image/sidecar metadata invalidates the loader cache
-when files change. Set `batch_index`'s after-generation control to increment for
-successive pages on repeated queue runs, or choose the page manually.
+Filename and existing-caption STRING lists stay aligned. `batch_index` also accepts
+an INT list: pages are combined in the requested order and empty pages are skipped.
+An entirely empty selection quietly skips downstream work. Use one value for each
+other loader policy; different folders need separate loaders to keep filename
+origins unambiguous. Source image/sidecar metadata invalidates the loader cache
+when files change. Set the page's after-generation control to increment for
+successive pages on repeated queue runs, or choose pages manually.
 
 Sidecars share the image stem:
 
@@ -97,9 +105,13 @@ Dataset requires exact counts: it never guesses image/caption pairings. Optional
 images are exported as PNG with matching sidecars; without images, only captions
 are written. Existing pairs are skipped unless overwrite is explicitly enabled.
 Paths may contain subfolders but cannot escape the selected ComfyUI root.
+The saver uses one output folder, sidecar format, and overwrite policy per node.
+Repeated page selections produce repeated filenames; the saver rejects collisions
+instead of silently overwriting or deduplicating them.
 
-Files are written atomically individually. Input/path/content validation occurs
-before writing; filesystem failures may still leave earlier completed files.
+Files are written atomically individually. Input/path/content validation, including
+file-versus-directory conflicts, occurs before writing; filesystem failures may
+still leave earlier completed files.
 An entire multi-file dataset is not a transaction. Inspect saver status for
 saved/skipped results, and inspect generation status before saving fallback captions.
 
@@ -118,18 +130,21 @@ Draw Annotations accepts IMAGE and JSON or fenced JSON text. Examples:
 
 Outputs are rendered IMAGE, MASK, and normalized annotation metadata as JSON
 STRING lists. Each annotation entry pairs with its image; the shorter list
-repeats its last entry. Different image sizes remain separate list entries.
+repeats its last entry. Bounding-box format and coordinate-mode lists follow the
+same rule. Different image sizes remain separate list entries.
 Choose explicit `xywh` for COCO-style boxes: numerical values alone cannot always
 distinguish width/height from opposite corners. Automatic coordinates treat
 values in `[0,1]` as normalized. Raster masks require an explicit `mask` key;
 rectangular arrays of box coordinates are not assumed to be masks.
+Polygons are clipped by the image canvas without moving their vertices; metadata
+retains the scaled geometry, which may extend beyond the canvas.
 
 ## Text utilities
 
 Text List parses lines, blank-line-separated paragraphs, or a JSON array of
 strings. Empty entries are skipped by default; JSON preserves other whitespace.
 Text Adder/Replacer broadcast text and transformation inputs using repeat-last
-alignment; Text Joiner combines the resulting list.
+alignment; Text Joiner combines the resulting list with one shared separator.
 
 Extract JSON Value uses an RFC 6901 pointer: `/positive`, `/prompts/0`, or an
 empty pointer for the entire value. Strings are unquoted; other values stay JSON.

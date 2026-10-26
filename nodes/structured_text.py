@@ -1,37 +1,14 @@
 """Standard text-list sources and explicit extraction of structured model output."""
 
 import json
-import math
 import re
 
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
+from ..core.json_utils import parse_json
 
 _MISSING = object()
-
-
-def _json_object(pairs):
-    """Reject duplicate members instead of silently selecting an ambiguous value."""
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("JSON objects must not contain duplicate keys.")
-        result[key] = value
-    return result
-
-
-def _json_number(value):
-    """Keep JSON numeric values finite and safely serializable across node outputs."""
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("JSON numbers must be finite.")
-    return number
-
-
-def _invalid_json_constant(value):
-    """JSON does not define NaN or infinity tokens."""
-    raise ValueError("JSON numbers must be finite.")
 
 
 def parse_json_text(text):
@@ -44,13 +21,7 @@ def parse_json_text(text):
         if fence is None:
             raise ValueError("JSON input must be JSON or a complete standalone JSON code fence.")
         content = fence.group(1)
-    try:
-        return json.loads(content, object_pairs_hook=_json_object,
-                          parse_float=_json_number, parse_constant=_invalid_json_constant)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}.") from None
-    except RecursionError:
-        raise ValueError("JSON input is nested too deeply.") from None
+    return parse_json(content)
 
 
 def json_pointer(value, pointer):

@@ -34,6 +34,9 @@ The actual load returns the standard CLIP object, preserving ComfyUI's model
 management and native encode nodes. It merges shards in memory at load time;
 it does not create another model file. Structural validation cannot establish
 a checkpoint's training provenance, numerical equivalence, or image quality.
+Keep the snapshot unchanged during loading: changed shards are rejected, and
+replacing a file invalidates the cache even when its size and modification time
+are preserved.
 
 ComfyUI-GGUF already maps supported llama.cpp tensor names to native ComfyUI
 encoders; duplicating that loader here would create another compatibility layer.

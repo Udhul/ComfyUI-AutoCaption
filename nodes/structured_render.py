@@ -9,6 +9,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageFont
 
+from comfy.model_management import throw_exception_if_processing_interrupted
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
@@ -35,6 +36,7 @@ class DataParserLogic:
         DataParserLogic._find_renderables(structure, raw_items, labels)
         result = []
         for item in raw_items:
+            throw_exception_if_processing_interrupted()
             standardized = DataParserLogic._standardize_item(item, bbox_fmt_hint, coord_mode_hint)
             if standardized is not None:
                 result.append(standardized)
@@ -296,6 +298,7 @@ class RendererLogic:
         mask_draw = ImageDraw.Draw(mask)
         metadata = []
         for index, item in enumerate(items):
+            throw_exception_if_processing_interrupted()
             if not isinstance(item, dict):
                 continue
             kind = item.get("type")
@@ -325,7 +328,12 @@ class RendererLogic:
                 draw.rectangle(points, outline=outline, fill=fill, width=3)
                 mask_draw.rectangle(points, fill=255)
             elif kind == "polygon" and len(points) >= 6 and len(points) % 2 == 0:
-                points = [(max(0, min(width - 1, points[i])), max(0, min(height - 1, points[i + 1]))) for i in range(0, len(points), 2)]
+                points = list(zip(points[::2], points[1::2]))
+                if (max(x for x, _ in points) < 0 or min(x for x, _ in points) >= width
+                        or max(y for _, y in points) < 0 or min(y for _, y in points) >= height):
+                    continue
+                # Pillow clips the shape to the canvas. Clamping vertices first
+                # changes its edges and can turn an outside polygon into a border.
                 draw.polygon(points, outline=outline, fill=fill)
                 mask_draw.polygon(points, fill=255)
             elif kind == "point" and len(points) == 2:
@@ -340,7 +348,7 @@ class RendererLogic:
             metadata.append({"type": kind, "coords": points, "label": label})
             if label:
                 x, y = points[0] if kind == "polygon" else points[:2]
-                RendererLogic._draw_label(draw, x, y, label, font)
+                RendererLogic._draw_label(draw, max(0, min(width - 1, x)), max(0, min(height - 1, y)), label, font)
         return image, mask, metadata
 
     @staticmethod
@@ -372,12 +380,21 @@ class RendererLogic:
 
 def _as_list(value):
     """Wrap a scalar while preserving a ComfyUI input list."""
-    return value if isinstance(value, list) else [value]
+    return value if isinstance(value, (list, tuple)) else [value]
 
 
 def _repeat_last(values, index, default=None):
     """Mirror ComfyUI's repeat-last list scheduling."""
     return values[min(index, len(values) - 1)] if values else default
+
+
+def _parse_groups(text, formats, modes):
+    """Broadcast annotation documents and coordinate controls using repeat-last."""
+    texts, formats, modes = map(_as_list, (text, formats, modes))
+    if not texts or not formats or not modes:
+        return []
+    return [DataParserLogic.parse(_repeat_last(texts, i), _repeat_last(formats, i), _repeat_last(modes, i))
+            for i in range(max(len(texts), len(formats), len(modes)))]
 
 
 def _image_list(value):
@@ -411,6 +428,7 @@ def _render_batch(image_input, annotation_groups):
         raise ValueError("Annotations require at least one image.")
     outputs, masks, metadata = [], [], []
     for index in range(max(len(frames), len(annotation_groups))):
+        throw_exception_if_processing_interrupted()
         frame = _repeat_last(frames, index)
         array = torch.nan_to_num(frame.detach().cpu().float(), nan=0).clamp(0, 1).numpy()
         array = (array * 255).round().astype(np.uint8)
@@ -446,9 +464,7 @@ class ParseAnnotationText(io.ComfyNode):
     @classmethod
     def execute(cls, text_input, bbox_format, coord_mode):
         """Return one annotation group per text document in the legacy DATA value."""
-        formats, modes = _as_list(bbox_format), _as_list(coord_mode)
-        records = [DataParserLogic.parse(text, _repeat_last(formats, i, "auto"), _repeat_last(modes, i, "auto")) for i, text in enumerate(_as_list(text_input))]
-        return io.NodeOutput(records)
+        return io.NodeOutput(_parse_groups(text_input, bbox_format, coord_mode))
 
 
 class RenderAnnotations(io.ComfyNode):
@@ -501,9 +517,8 @@ class DrawAnnotations(io.ComfyNode):
     def execute(cls, image, text, bbox_format="auto", coord_mode="auto"):
         """Render each text/image pair and return standard image, mask, and JSON lists."""
         frames = _image_list(image)
-        if not frames:
+        groups = _parse_groups(text, bbox_format, coord_mode)
+        if not frames or not groups:
             return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(3)))
-        formats, modes = _as_list(bbox_format), _as_list(coord_mode)
-        groups = [DataParserLogic.parse(value, _repeat_last(formats, i, "auto"), _repeat_last(modes, i, "auto")) for i, value in enumerate(_as_list(text))]
         images, masks, metadata = _render_batch(frames, groups)
         return io.NodeOutput(images, masks, [json.dumps(records, ensure_ascii=False) for records in metadata])

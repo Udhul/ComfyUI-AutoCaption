@@ -76,7 +76,9 @@ app.registerExtension({
                         ? `${ids.length} models available${hasSelection && !ids.includes(selected) ? "; saved selection retained" : ""}.`
                         : legacy ? "No models listed. Download an LLM or VLM in LM Studio." : "No models listed. Enter a model ID manually.";
                 } catch (error) {
-                    if (error.name !== "AbortError") status.value = "Could not reach ComfyUI. Refresh models again.";
+                    if (!controller.signal.aborted && error.name !== "AbortError") {
+                        status.value = "Could not refresh models. Check the ComfyUI connection and try again.";
+                    }
                 } finally {
                     node.setDirtyCanvas(true, true);
                 }
@@ -85,6 +87,20 @@ app.registerExtension({
             const status = node.addWidget("text", "Model list", legacy ? "Refresh models from LM Studio." : "Refresh models or enter a model ID.", () => {}, { serialize: false });
             status.serialize = false;
             status.disabled = true;
+
+            const settingNames = legacy ? ["host", "port"] : ["provider", "base_url", "api_key_env", "vision_only"];
+            for (const name of settingNames) {
+                const input = widget(node, name);
+                if (!input) continue;
+                const callback = input.callback;
+                input.callback = function () {
+                    const result = callback?.apply(this, arguments);
+                    activeRequest?.abort();
+                    status.value = "Settings changed. Refresh models again.";
+                    node.setDirtyCanvas(true, true);
+                    return result;
+                };
+            }
 
             const onRemoved = node.onRemoved;
             node.onRemoved = function () {

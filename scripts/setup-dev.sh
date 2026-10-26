@@ -11,15 +11,17 @@ export UV_CACHE_DIR=${UV_CACHE_DIR:-"$runtime_dir/uv-cache"}
 
 command -v uv >/dev/null || { echo 'Install uv: https://docs.astral.sh/uv/getting-started/installation/' >&2; exit 1; }
 mkdir -p "$runtime_dir"
-if [[ ! -d "$comfy_dir/.git" ]]; then
+if [[ ! -e "$comfy_dir/.git" ]]; then
     [[ ! -e "$comfy_dir" ]] || { echo "Refusing to replace $comfy_dir" >&2; exit 1; }
-    git clone --depth 1 --branch "$comfy_ref" https://github.com/Comfy-Org/ComfyUI.git "$comfy_dir"
+    # Fetching the requested revision also supports exact commits on fresh setups.
+    git init -q "$comfy_dir"
+    git -C "$comfy_dir" remote add origin https://github.com/Comfy-Org/ComfyUI.git
 fi
-current_ref=$(git -C "$comfy_dir" rev-parse HEAD)
-target_ref=$(git -C "$comfy_dir" rev-parse "$comfy_ref^{commit}" 2>/dev/null || true)
-if [[ "$current_ref" != "$target_ref" ]]; then
+current_ref=$(git -C "$comfy_dir" rev-parse --verify HEAD 2>/dev/null || true)
+target_ref=$(git -C "$comfy_dir" rev-parse --verify "$comfy_ref^{commit}" 2>/dev/null || true)
+if [[ -z "$target_ref" || "$current_ref" != "$target_ref" ]]; then
     [[ -z "$(git -C "$comfy_dir" status --porcelain)" ]] || { echo 'ComfyUI has local edits; refusing to change its revision.' >&2; exit 1; }
-    git -C "$comfy_dir" fetch --depth 1 origin "$comfy_ref"
+    git -C "$comfy_dir" fetch --depth 1 '--refmap=refs/tags/*:refs/tags/*' origin "$comfy_ref"
     git -C "$comfy_dir" checkout --detach FETCH_HEAD
 fi
 if [[ ! -x "$venv_dir/bin/python" ]]; then

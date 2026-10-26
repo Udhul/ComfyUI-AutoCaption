@@ -304,12 +304,6 @@ class LMStudioCaptioner(io.ComfyNode):
                 "Selected model does not support images. Remove image input or choose a VLM."
             )
 
-        if offload_models:
-            logger.info(
-                "LMS: Offloading ComfyUI models from VRAM to RAM to make space for LM Studio model."
-            )
-            model_management.unload_all_models()
-
         results = []
         base_url = _get_base_url(host, port)
         images = cls._normalize_images(IMAGE)
@@ -318,83 +312,58 @@ class LMStudioCaptioner(io.ComfyNode):
         # Runtime check for content
         if not images and not any(text.strip() for text in messages):
             raise RuntimeError("Provide at least one non-empty message or an image.")
-            
         request_groups = cls._build_request_groups(
             images,
             messages,
             inference_mode=inference_mode,
         )
+        model_management.throw_exception_if_processing_interrupted()
+        if offload_models:
+            logger.info("LMS: Offloading ComfyUI models before generation.")
+            model_management.unload_all_models()
         progress = comfy_utils.ProgressBar(len(request_groups), node_id=unique_id)
+        request_completed = False
+        completion_uncertain = False
 
         with silence_lms_logs():
             try:
-                if model_management.processing_interrupted():
-                    logger.info("LMS: Processing interrupted by user.")
-                    return io.NodeOutput(block_execution="Execution interrupted.")
-
                 for group_index, (text, image_group) in enumerate(request_groups):
+                    model_management.throw_exception_if_processing_interrupted()
+                    payload = {
+                        "model": model_name,
+                        "messages": cls._build_messages(text, image_group),
+                        "temperature": temperature,
+                        "seed": seed,
+                    }
+                    response = cls._post_with_interrupt(f"{base_url}/chat/completions", payload)
+                    request_completed = True
+                    # A proxy may have stopped waiting while the model still runs.
+                    status = getattr(response, "status_code", 200)
+                    completion_uncertain = status == 408 or status >= 500
+                    model_management.throw_exception_if_processing_interrupted()
+                    response.raise_for_status()
                     try:
-                        if model_management.processing_interrupted():
-                            logger.info("LMS: Processing interrupted by user.")
-                            return io.NodeOutput(block_execution="Execution interrupted.")
-                        messages_payload = cls._build_messages(text, image_group)
-                        payload = {
-                            "model": model_name,
-                            "messages": messages_payload,
-                            "temperature": temperature,
-                            "seed": seed
-                        }
-
-                        response = cls._post_with_interrupt(
-                            f"{base_url}/chat/completions",
-                            payload,
-                        )
-
-                        if response is None:
-                            logger.info("LMS: Processing interrupted by user.")
-                            raise model_management.InterruptProcessingException()
-
-                        response.raise_for_status()
                         data = response.json()
-
-                        # Safely navigate to the message object
-                        choices = data.get("choices") or []
-                        if not choices:
-                            raise RuntimeError("LM Studio returned no choices.")
-                        message = choices[0].get("message") or {}
-
-                        # Prefer native 'reasoning_content' separation (enabled in LM Studio settings)
-                        if "reasoning_content" in message:
-                            content = message.get("content", "")
-                        else:
-                            # Fallback for models that bake <think> tags into the main content
-                            raw_content = message.get("content", "")
-                            if raw_content and "<think>" in raw_content:
-                                # Greedy regex: Matches from start up to and including the LAST </think> tag followed by optional whitespace/newlines
-                                content = re.sub(r'^.*</think>\s*', '', raw_content, flags=re.DOTALL).strip()
-                            else:
-                                content = raw_content
-
-                        if model_management.processing_interrupted():
-                            logger.info("LMS: Processing interrupted by user.")
-                            raise model_management.InterruptProcessingException()
-                        if not content:
-                            raise RuntimeError("Model returned empty content.")
-                        results.append(str(content))
-                        progress.update_absolute(group_index + 1)
-                    except model_management.InterruptProcessingException:
-                        raise
-                    except Exception as exc:
-                        logger.error("LMS: Error processing request %s: %s", group_index, exc)
-                        raise RuntimeError(f"LM Studio Error: {exc}") from exc
-
-            except model_management.InterruptProcessingException:
-                raise
-            except Exception as exc:
-                logger.error("LMS: Fatal error in process_images: %s", exc)
-                raise RuntimeError(f"LM Studio Error: {exc}")
+                    except ValueError:
+                        completion_uncertain = True
+                        raise RuntimeError("LM Studio returned invalid JSON; request completion is unknown. Check its server logs.") from None
+                    content = cls._caption_text(data)
+                    model_management.throw_exception_if_processing_interrupted()
+                    results.append(content)
+                    progress.update_absolute(group_index + 1)
+            except requests.RequestException as exc:
+                completion_uncertain |= isinstance(exc, (requests.Timeout, requests.ConnectionError))
+                if completion_uncertain:
+                    message = "LM Studio request completion is unknown after a network or gateway failure; it was not replayed."
+                else:
+                    status = getattr(exc.response, "status_code", None)
+                    message = f"LM Studio request failed{' (HTTP ' + str(status) + ')' if status else ''}; check its server logs."
+                # Requests/server errors can contain request text or credentials.
+                raise RuntimeError(message) from None
             finally:
-                if unload_model:
+                if unload_model and completion_uncertain:
+                    logger.warning("LMS: Server completion is unknown; automatic unload was skipped.")
+                elif unload_model and request_completed:
                     cls._unload_model(host, port, model_name)
 
         if not results:
@@ -408,12 +377,37 @@ class LMStudioCaptioner(io.ComfyNode):
 
         A detached request thread would continue generation after cancellation and
         race the finally block's unload. Modern nodes use a cancellable transport;
-        this compatibility path observes cancellation before and after the request.
+        this compatibility path observes cancellation before the request; execute
+        checks its completion status before propagating a later interruption.
         """
         model_management.throw_exception_if_processing_interrupted()
-        response = requests.post(url, json=payload, timeout=(10, 120))
-        model_management.throw_exception_if_processing_interrupted()
-        return response
+        return requests.post(url, json=payload, timeout=(10, 120))
+
+    @staticmethod
+    def _caption_text(data):
+        """Accept final text and remove only complete leading reasoning blocks."""
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise RuntimeError("LM Studio returned no usable choices.")
+        choice = choices[0]
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise RuntimeError("LM Studio returned no usable message.")
+        if message.get("refusal") or choice.get("finish_reason") == "content_filter":
+            raise RuntimeError("LM Studio declined the request; no caption was produced.")
+        if choice.get("finish_reason") in ("tool_calls", "function_call"):
+            raise RuntimeError("LM Studio returned a tool call instead of a final caption.")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise RuntimeError("LM Studio returned no final text.")
+        if not message.get("reasoning_content"):
+            while match := re.match(r"^\s*<think>.*?</think>\s*", content, re.DOTALL):
+                content = content[match.end():]
+            if content.lstrip().startswith("<think>"):
+                raise RuntimeError("LM Studio returned unfinished thinking; increase its output token limit.")
+        if not content.strip():
+            raise RuntimeError("LM Studio returned empty content.")
+        return content
 
     @classmethod
     def _build_messages(cls, message: str, image_group):
@@ -424,6 +418,7 @@ class LMStudioCaptioner(io.ComfyNode):
         if text:
             content.append({"type": "text", "text": text})
         for image_tensor in image_group:
+            model_management.throw_exception_if_processing_interrupted()
             data_uri = cls._tensor_to_data_uri(image_tensor)
             content.append({"type": "image_url", "image_url": {"url": data_uri}})
         return [{"role": "user", "content": content}]
@@ -457,6 +452,8 @@ class LMStudioCaptioner(io.ComfyNode):
         if inference_mode == "grouped":
             grouped_text = "\n\n".join(text for text in messages if text.strip())
             return [(grouped_text, images)]
+        if inference_mode != "per_input":
+            raise ValueError("Legacy inference mode must be per_input or grouped.")
         image_count = len(images)
         message_count = len(messages)
         total = max(image_count, message_count, 1)

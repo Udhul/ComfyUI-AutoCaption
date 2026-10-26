@@ -1,9 +1,7 @@
 import json
-import logging
 
 from comfy_api.latest import io
-
-logger = logging.getLogger(__name__)
+from comfy_execution.graph_utils import ExecutionBlocker
 
 match_any_template = io.MatchType.Template("batch_input", allowed_types=io.AnyType) # For fixed size batch nodes
 selector_template = io.MatchType.Template("selector_input", allowed_types=io.AnyType)
@@ -207,7 +205,7 @@ class BatchCreator(io.ComfyNode):
     def execute(cls, input_1, input_2=None) -> io.NodeOutput:
         items = _flatten_batch_inputs(input_1, input_2)
         _ensure_uniform_type(items, "Batch Creator (2)")
-        return io.NodeOutput(items)
+        return io.NodeOutput(items or [ExecutionBlocker(None)])
 
 
 class BatchCreatorLarge(io.ComfyNode):
@@ -259,7 +257,7 @@ class BatchCreatorLarge(io.ComfyNode):
             ordered_inputs.append(kwargs.get(f"input_{index}"))
         items = _flatten_batch_inputs(*ordered_inputs)
         _ensure_uniform_type(items, "Batch Creator (10)")
-        return io.NodeOutput(items)
+        return io.NodeOutput(items or [ExecutionBlocker(None)])
 
 
 class BatchCreatorExpanding(io.ComfyNode):
@@ -303,4 +301,4 @@ class BatchCreatorExpanding(io.ComfyNode):
         ordered_inputs = [inputs[key] for key in sorted(inputs, key=lambda key: int(key.removeprefix("input")))]
         items = _flatten_batch_inputs(*ordered_inputs)
         _ensure_uniform_type(items, "Batch Creator (Expanding)")
-        return io.NodeOutput(items)
+        return io.NodeOutput(items or [ExecutionBlocker(None)])

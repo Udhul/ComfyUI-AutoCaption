@@ -4,6 +4,7 @@ import json
 
 from comfy_api.latest import io
 
+from ..core.json_utils import parse_json
 from ..core.providers import parse_parameters
 
 
@@ -14,7 +15,7 @@ class GenerationSettings(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="AutoCaptionGenerationSettings", display_name="Generation Settings", category="autocaption",
-            description="Optional shared settings. Negative values and zero max_tokens mean provider default. JSON can also come from any text node.",
+            description="Optional shared settings. -1 sampling values and zero token/budget values use provider defaults. JSON can also come from any text node.",
             inputs=[
                 io.Float.Input("temperature", default=-1, min=-1, max=2, step=0.05),
                 io.Float.Input("top_p", default=-1, min=-1, max=1, step=0.01),
@@ -32,17 +33,18 @@ class GenerationSettings(io.ComfyNode):
     def execute(cls, temperature=-1, top_p=-1, top_k=-1, max_tokens=0, seed=-1,
                 reasoning="default", thinking_budget=0, json_schema="", advanced="{}"):
         values = {key: value for key, value in {"temperature": temperature, "top_p": top_p,
-                  "top_k": top_k, "seed": seed}.items() if value >= 0}
-        if max_tokens:
+                  "top_k": top_k, "seed": seed}.items() if value != -1}
+        if max_tokens != 0:
             values["max_tokens"] = max_tokens
         if reasoning != "default":
             values["reasoning"] = reasoning
-        if thinking_budget:
+        if thinking_budget != 0:
             values["thinking_budget"] = thinking_budget
         for key, raw in (("json_schema", json_schema), ("advanced", advanced)):
-            if raw.strip():
-                try:
-                    values[key] = json.loads(raw)
-                except json.JSONDecodeError as exc:
-                    raise ValueError(f"{key} must be a JSON object: {exc.msg}.") from None
+            if isinstance(raw, str) and not raw.strip():
+                continue
+            try:
+                values[key] = parse_json(raw)
+            except ValueError as exc:
+                raise ValueError(f"{key}: {exc}") from None
         return io.NodeOutput(json.dumps(parse_parameters(values), ensure_ascii=False))

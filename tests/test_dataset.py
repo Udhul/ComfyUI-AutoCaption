@@ -206,3 +206,128 @@ def test_nodes_use_standard_types_and_lists():
     assert all(output.is_output_list for output in loader.outputs)
     assert saver.is_input_list and saver.is_output_node
     assert dataset.SaveDataset.fingerprint_inputs() != dataset.SaveDataset.fingerprint_inputs()
+
+
+async def test_page_list_skips_empty_pages_without_blocking_valid_items(directories):
+    import execution
+    import nodes as comfy_nodes
+
+    input_dir, _ = directories
+    for name in ("a", "b", "c"):
+        image(input_dir / f"{name}.png")
+        (input_dir / f"{name}.txt").write_text(name, encoding="utf-8")
+    returns = await execution._async_map_node_over_list(
+        "test", "dataset", dataset.LoadDataset,
+        {"folder": [""], "batch_size": [2], "batch_index": [3, 1, 0]}, "execute",
+    )
+    outputs, _, _ = execution.get_output_from_returns(returns, dataset.LoadDataset)
+    assert outputs[1] == ["c.png", "a.png", "b.png"]
+    assert len(outputs[0]) == len(outputs[1]) == len(outputs[2]) == 3
+
+    class Clip:
+        seen = []
+
+        def tokenize(self, text):
+            self.seen.append(text)
+            return {"text": text}
+
+        def encode_from_tokens_scheduled(self, tokens):
+            return [[torch.zeros(1, 1, 1), {"text": tokens["text"]}]]
+
+    clip = Clip()
+    await execution._async_map_node_over_list(
+        "test", "encode", comfy_nodes.CLIPTextEncode(),
+        {"clip": [clip], "text": outputs[2]}, "encode",
+    )
+    assert clip.seen == ["c", "a", "b"]
+
+
+@pytest.mark.parametrize("policy", ["folder", "recursive", "caption_format", "skip_captioned", "batch_size"])
+def test_loader_rejects_multiple_common_policies(directories, policy):
+    with pytest.raises(ValueError, match=f"Dataset {policy} requires one value"):
+        dataset.LoadDataset.execute(**{policy: [1, 2]})
+
+
+@pytest.mark.parametrize("policy", ["folder", "caption_format", "overwrite"])
+def test_saver_rejects_multiple_policies_before_writing(directories, policy):
+    _, output_dir = directories
+    with pytest.raises(ValueError, match=f"Dataset {policy} requires one value"):
+        dataset.SaveDataset.execute(["a.png"], ["caption"], **{policy: [1, 2]})
+    assert not list(output_dir.iterdir())
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+def test_saver_rejects_nonboolean_overwrite_before_filesystem_work(directories, monkeypatch, value):
+    _, output_dir = directories
+    existing = output_dir / "existing.txt"
+    existing.write_text("keep", encoding="utf-8")
+
+    def reject_filesystem_access():
+        pytest.fail("Invalid overwrite must fail before resolving output paths.")
+
+    monkeypatch.setattr(dataset.folder_paths, "get_output_directory", reject_filesystem_access)
+    with pytest.raises(ValueError, match="overwrite must be a boolean"):
+        dataset.SaveDataset.execute(["existing.png", "new.png"], ["replace", "new"],
+                                    folder="", overwrite=[value])
+    assert existing.read_text() == "keep"
+    assert list(output_dir.iterdir()) == [existing]
+
+
+@pytest.mark.parametrize("policy", ["recursive", "skip_captioned"])
+def test_loader_rejects_nonboolean_controls_before_scanning(directories, monkeypatch, policy):
+    def reject_scan(*args):
+        pytest.fail("Invalid dataset controls must fail before scanning source files.")
+
+    monkeypatch.setattr(dataset, "_files", reject_scan)
+    with pytest.raises(ValueError, match="must be booleans"):
+        dataset.LoadDataset.execute(**{policy: ["false"]})
+
+
+def test_planned_file_cannot_be_another_output_directory(directories):
+    _, output_dir = directories
+    with pytest.raises(ValueError, match="file cannot also be an output directory"):
+        dataset.SaveDataset.execute(["a.png", "a.txt/b.png"], ["first", "second"], folder="")
+    assert not list(output_dir.iterdir())
+
+
+def test_existing_parent_file_fails_before_any_output_is_written(directories):
+    _, output_dir = directories
+    (output_dir / "parent").write_text("existing", encoding="utf-8")
+    with pytest.raises(ValueError, match="file cannot also be an output directory"):
+        dataset.SaveDataset.execute(["a.png", "parent/b.png"], ["first", "second"], folder="")
+    assert not (output_dir / "a.txt").exists()
+    assert (output_dir / "parent").read_text() == "existing"
+
+
+def test_image_validation_is_interruptible_before_writing(directories, monkeypatch):
+    from comfy.model_management import InterruptProcessingException
+
+    _, output_dir = directories
+    checks = 0
+
+    def interrupt():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise InterruptProcessingException()
+
+    monkeypatch.setattr(dataset, "throw_exception_if_processing_interrupted", interrupt)
+    with pytest.raises(InterruptProcessingException):
+        dataset.SaveDataset.execute(["a.png", "b.png"], ["first", "second"],
+                                    images=torch.zeros(2, 3, 5, 3))
+    assert not list(output_dir.iterdir())
+
+
+def test_empty_page_selection_and_empty_save_silently_block(directories):
+    for result in (dataset.LoadDataset.execute(batch_index=[]), dataset.SaveDataset.execute([], [])):
+        assert all(isinstance(output[0], ExecutionBlocker) and output[0].message is None for output in result.result)
+
+
+def test_fingerprint_accepts_framework_lists_and_unknown_linked_inputs(directories):
+    input_dir, _ = directories
+    image(input_dir / "a.png")
+    assert dataset.LoadDataset.fingerprint_inputs() == dataset.LoadDataset.fingerprint_inputs(
+        folder=[""], recursive=[False], caption_format=["txt"], batch_index=[1, 0],
+    )
+    unknown = dataset.LoadDataset.fingerprint_inputs(folder=(None,))
+    assert unknown != unknown

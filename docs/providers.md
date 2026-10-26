@@ -1,6 +1,6 @@
 # Providers and controls
 
-REST contracts were checked against the official documentation on 2026-10-26.
+REST contracts were checked against the official documentation on 2026-10-27.
 Tests exercise documented response shapes and local HTTP fixtures; they do not run
 models or establish access to a hosted account.
 
@@ -102,8 +102,8 @@ Put provider-specific fields under `advanced`; for example Ollama context size:
 Advanced fields merge into the request. They cannot replace model selection,
 messages, prompts, credentials, routing, streaming, tools, integrations, or
 lifecycle controls. They are an explicit escape hatch, not a promise that every
-server/model supports every value. Invalid JSON, nonfinite numbers, and invalid
-common ranges fail before a generation request.
+server/model supports every value. Invalid JSON, duplicate object keys, nonfinite
+numbers, and invalid common ranges fail before a generation request.
 
 ## Residency and failures
 
@@ -114,6 +114,13 @@ matching configuration, and unloads the exact selected/returned instance.
 Unloading after a batch and releasing ComfyUI's local models are separate,
 opt-in controls. Remote LM Studio/Ollama servers can also expose lifecycle APIs;
 their memory controls do not free ComfyUI's local GPU.
+
+Ollama rebuilds runtime options on each request. With managed lifecycle, its
+`load_options` (such as `num_ctx` and `num_gpu`) therefore also apply to every
+generation. Per-generation controls override these defaults; `advanced.options`
+can explicitly override either. Changing context/device options can cause the
+server to reload the model. Native token counts and timing fields appear in
+`status.usage`; Ollama durations retain their documented nanosecond units.
 
 REST unloading means unloading from the server's memory. No RAM-retention or
 VRAM-only-offload guarantee is invented. The legacy SDK path remains available
@@ -127,6 +134,12 @@ status. Empty answers, explicit refusals, unfinished tool responses, and incompl
 leading thinking blocks are not accepted as captions. Queued or still-running
 background responses also leave completion uncertain, so they cannot trigger
 automatic unloading.
+
+HTTP 408/5xx gateway/server errors and malformed successful POST responses also
+leave completion uncertain. Continue mode skips the remaining batch in that case.
+Errors include safe status-specific guidance and recognized error-code advice;
+arbitrary server messages are omitted because they can echo private prompts,
+images, or credentials. Consult the provider's logs for additional diagnostics.
 
 Cancellation during local image preparation can safely unload an already acquired
 instance when requested. That cleanup uses the configured HTTP timeout; cancelling
@@ -150,5 +163,6 @@ during provider work instead leaves residency uncertain.
   [Chat Completions controls](https://lmstudio.ai/docs/developer/openai-compat/chat-completions),
   [structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output).
 - Ollama: [chat](https://docs.ollama.com/api/chat),
+  [per-request runtime option resolution](https://github.com/ollama/ollama/blob/main/server/routes.go),
   [model lifecycle](https://github.com/ollama/ollama/blob/main/docs/api.md),
   [thinking metadata](https://github.com/ollama/ollama/blob/main/docs/capabilities/thinking.mdx).

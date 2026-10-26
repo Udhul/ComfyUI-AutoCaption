@@ -112,6 +112,9 @@ class Inference(io.ComfyNode):
             return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(3)))
         if inference_mode == "grouped" and any(len(values) > 1 for values in controls.values()):
             raise ValueError("Grouped mode makes one request: use one value per generation control, or per_batch for variations.")
+        for name in ("system_prompt", "prompt_template", "fallback_text"):
+            if any(not isinstance(value, str) for value in controls[name]):
+                raise ValueError(f"{name} must contain text values.")
         groups = request_groups(prompts, images, inference_mode)
         count = max(len(groups), *(len(values) for name, values in controls.items() if name != "fallback_text"))
         groups = [repeat_last(groups, index) for index in range(count)]
@@ -120,12 +123,15 @@ class Inference(io.ComfyNode):
             params = parse_parameters(repeat_last(controls["parameters"], index, ""))
             for key in ("temperature", "seed"):
                 value = repeat_last(controls[key], index, -1)
-                if value >= 0:
+                if value != -1:
                     params[key] = value
             parameter_sets.append(parse_parameters(params))
         mode = scalar(on_error, "stop")
         if mode not in {"stop", "continue"}:
             raise ValueError("on_error must be stop or continue.")
+        release, unload = scalar(release_comfy_models, False), scalar(unload_after_execution, False)
+        if not isinstance(release, bool) or not isinstance(unload, bool):
+            raise ValueError("Memory controls must be boolean values.")
 
         def fallback(index):
             return repeat_last(controls["fallback_text"], index, "")
@@ -133,8 +139,9 @@ class Inference(io.ComfyNode):
         results, thinking, statuses = [], [], []
         progress = ProgressBar(len(groups))
         session = None
+        previous_images, encoded = None, []
         try:
-            async with model_session(handle, scalar(release_comfy_models, False), scalar(unload_after_execution, False)) as session:
+            async with model_session(handle, release, unload) as session:
                 for index, (text, images) in enumerate(groups):
                     model_management.throw_exception_if_processing_interrupted()
                     try:
@@ -144,10 +151,15 @@ class Inference(io.ComfyNode):
                             raise ValueError("An image reference group is empty; remove it or supply images for this item.")
                         if not rendered.strip() and not images:
                             raise ValueError("Provide a nonempty prompt or an image.")
-                        encoded = []
-                        for item in images:
-                            model_management.throw_exception_if_processing_interrupted()
-                            encoded.append(image_data_url(item))
+                        if images is not previous_images:
+                            # Keep only the previous group's encoded images. Prompt
+                            # variations reuse them without an unbounded image cache.
+                            encoded = []
+                            previous_images = None
+                            for item in images:
+                                model_management.throw_exception_if_processing_interrupted()
+                                encoded.append(image_data_url(item))
+                            previous_images = images
                         response = await session.request(session.provider.generate(
                             session.model_id, rendered, repeat_last(controls["system_prompt"], index, ""),
                             encoded, parameter_sets[index]))

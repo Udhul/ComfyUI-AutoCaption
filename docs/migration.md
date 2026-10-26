@@ -31,5 +31,7 @@ for long batches. Node schemas no longer contact a model server. Saved model IDs
 stay usable offline; refresh or type a replacement when the server changes.
 
 Legacy cancellation waits for its bounded synchronous request to finish before
-unloading, avoiding an unload race. The modern async transport cancels promptly;
-a remote server can still finish after its connection closes.
+unloading. Both transports skip automatic unloading after network/timeout/gateway
+failures or malformed JSON when server completion is uncertain. The modern async
+transport cancels its request promptly; a remote server can still finish after
+its connection closes.

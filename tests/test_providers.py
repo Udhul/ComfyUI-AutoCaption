@@ -1,6 +1,7 @@
 """Provider contract tests use fixtures only: no model server or inference."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import os
 import unittest
 from unittest.mock import patch
@@ -24,6 +25,22 @@ class Transport:
         if isinstance(result, Exception):
             raise result
         return result
+
+
+@asynccontextmanager
+async def http_fixture(handler):
+    """Exercise actual HTTP status/decoding paths on a loopback-only fixture."""
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        port = site._server.sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        await runner.cleanup()
 
 
 class ProviderContracts(unittest.IsolatedAsyncioTestCase):
@@ -235,6 +252,38 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         await provider.unload("local")
         self.assertEqual(transport.calls[-1][2]["json"], {"model": "local", "messages": [], "stream": False, "keep_alive": 0})
 
+    async def test_ollama_managed_runtime_options_survive_each_generation(self):
+        transport = Transport({"done": True}, {"message": {"content": "first"}}, {"message": {"content": "second"}})
+        options = {"num_ctx": 8192, "num_gpu": 12, "temperature": .5}
+        provider = Provider(ModelConfig("ollama", model="local", lifecycle="managed", load_options=options), transport)
+        provider._models["local"] = ModelInfo("local")
+        await provider.load()
+        await provider.generate("local", "one", "", [], {"temperature": .2, "advanced": {"options": {"num_ctx": 4096}}})
+        await provider.generate("local", "two", "", [])
+        self.assertEqual([call[2]["json"]["options"] for call in transport.calls], [
+            options, {"num_ctx": 4096, "num_gpu": 12, "temperature": .2}, options,
+        ])
+        self.assertEqual(provider.config.load_options, options)
+
+    async def test_ollama_token_usage_and_output_limit_are_reported(self):
+        response = {"done": True, "done_reason": "length", "message": {"content": "partial"},
+                    "prompt_eval_count": 12, "prompt_eval_cached_count": 4, "eval_count": 24,
+                    "eval_duration": 500, "total_duration": 700, "load_duration": None}
+        provider = Provider(ModelConfig("ollama", model="local"), Transport(response))
+        provider._models["local"] = ModelInfo("local")
+        result = await provider.generate("local", "one", "", [])
+        self.assertEqual(result.usage, {key: response[key] for key in (
+            "prompt_eval_count", "prompt_eval_cached_count", "eval_count", "eval_duration", "total_duration")})
+        self.assertIn("token limit", result.warnings[0])
+
+    async def test_ollama_tool_turn_is_not_a_final_caption(self):
+        provider = Provider(ModelConfig("ollama", model="local"), Transport({
+            "done": True, "message": {"content": "working", "tool_calls": [{"function": {"name": "search"}}]},
+        }))
+        provider._models["local"] = ModelInfo("local")
+        with self.assertRaisesRegex(ProviderError, "tool call"):
+            await provider.generate("local", "one", "", [])
+
     async def test_vision_metadata_prevents_invalid_request(self):
         transport = Transport({"capabilities": ["completion"]})
         provider = Provider(ModelConfig("ollama", model="text-only"), transport)
@@ -317,6 +366,39 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("test-openai", str(error))
         self.assertNotIn("another-secret", str(error))
         self.assertEqual(error.status, 401)
+
+    def test_server_errors_never_echo_prompt_image_or_arbitrary_diagnostics(self):
+        provider = Provider(ModelConfig("openai"))
+        secret = "private prompt and data:image/png;base64,cHJpdmF0ZQ=="
+        error = provider._error(400, {"error": {"message": secret, "code": secret, "param": secret}})
+        self.assertNotIn(secret, str(error))
+        self.assertIn("Check model capabilities", str(error))
+        specific = provider._error(400, {"error": {"code": "context_length_exceeded", "message": secret}})
+        self.assertIn("context limit", str(specific))
+        self.assertNotIn(secret, str(specific))
+
+    def test_configuration_validates_before_resource_operations(self):
+        for timeout in (0, -1, True, "120", float("nan"), float("inf"), 10 ** 1000):
+            with self.subTest(timeout_type=type(timeout).__name__), self.assertRaisesRegex(ValueError, "timeout"):
+                ModelConfig("ollama", timeout=timeout)
+        for options in ({"num_ctx": float("nan")}, {"other": {1, 2}}, {1: "invalid"}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                ModelConfig("ollama", load_options=options)
+        for options in ({"unknown": 1}, {"flash_attention": "true"}, {"context_length": True}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "LM Studio load option"):
+                ModelConfig("lmstudio", load_options=options)
+        for url in ("http://localhost:wrong", "http://[invalid", "http://localhost:99999"):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "Base URL"):
+                ModelConfig("openai_compatible", base_url=url)
+
+    def test_large_integer_parameters_do_not_overflow_finiteness_checks(self):
+        large = 10 ** 1000
+        self.assertEqual(parse_parameters({"seed": large}), {"seed": large})
+        with self.assertRaisesRegex(ValueError, "temperature must be between"):
+            parse_parameters({"temperature": large})
+        for value in ('{"seed":1,"seed":2}', '{"advanced":{"options":{"num_ctx":4096,"num_ctx":8192}}}'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "duplicate"):
+                parse_parameters(value)
 
     def test_parameter_validation_and_reserved_fields(self):
         for value in ("[1]", '{"temperature":NaN}', {"top_p": 2}, {"top_k": 1.5},
@@ -508,22 +590,33 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.15)
             return web.json_response({"choices": [{"message": {"content": "fixture"}}]})
 
-        app = web.Application()
-        app.router.add_post("/v1/chat/completions", slow)
-        runner = web.AppRunner(app)
-        await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        port = site._server.sockets[0].getsockname()[1]
-        try:
-            provider = Provider(ModelConfig("openai_compatible", f"http://127.0.0.1:{port}", "fixture", timeout=.03))
+        async with http_fixture(slow) as url:
+            provider = Provider(ModelConfig("openai_compatible", url, "fixture", timeout=.03))
             with self.assertRaises(ProviderError) as caught:
                 await provider.generate("fixture", "test", "", [])
             self.assertTrue(caught.exception.request_may_be_running)
             self.assertIn("not replayed", str(caught.exception))
             self.assertEqual(len(requests), 1)
-        finally:
-            await runner.cleanup()
+
+    async def test_http_gateway_failures_and_bad_success_bodies_preserve_uncertainty(self):
+        for status, body in ((408, "timeout"), (502, "bad gateway"), (503, '{"error":"unavailable"}'),
+                             (504, "gateway timeout"), (200, "invalid JSON"), (200, "[]")):
+            calls = []
+
+            async def response(request):
+                calls.append(request.method)
+                return web.Response(status=status, text=body)
+
+            with self.subTest(status=status, body=body):
+                async with http_fixture(response) as url:
+                    provider = Provider(ModelConfig("openai_compatible", url, "fixture"))
+                    with self.assertRaises(ProviderError) as caught:
+                        await provider.generate("fixture", "private prompt", "", [])
+                    self.assertTrue(caught.exception.request_may_be_running)
+                    self.assertEqual(calls, ["POST"])
+                    with self.assertRaises(ProviderError) as discovery:
+                        await provider.list_models()
+                    self.assertFalse(discovery.exception.request_may_be_running)
 
 
 if __name__ == "__main__":

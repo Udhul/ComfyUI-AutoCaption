@@ -82,6 +82,35 @@ test("response for old settings cannot replace current choices", async () => {
     assert.match(node.get("Model list").value, /Settings changed/);
 });
 
+test("an aborted request's late failure cannot overwrite a newer refresh", async () => {
+    let rejectOld;
+    fetchResponse = () => new Promise((resolve, reject) => { rejectOld = reject; });
+    const node = new Loader();
+    const first = node.refresh();
+    fetchResponse = async () => ({ ok: true, async json() { return { models: [{ id: "current" }] }; } });
+    await node.refresh();
+    rejectOld(new Error("late transport or decoding failure"));
+    await first;
+    assert.equal(node.get("model").value, "current");
+    assert.equal(node.get("Model list").value, "1 models available.");
+});
+
+test("changing provider settings marks choices stale without clearing the saved model or fetching", async () => {
+    let calls = 0;
+    fetchResponse = async () => {
+        calls++;
+        return { ok: true, async json() { return { models: [{ id: "saved" }] }; } };
+    };
+    const node = new Loader("saved");
+    await node.refresh();
+    node.get("provider").value = "anthropic";
+    node.get("provider").callback("anthropic");
+    assert.equal(calls, 1);
+    assert.equal(node.get("model").value, "saved");
+    assert.deepEqual(node.get("model").options.values, ["saved"]);
+    assert.match(node.get("Model list").value, /Settings changed/);
+});
+
 test("loading a workflow restores an ID absent from initial options", () => {
     const node = new Loader();
     node.get("model").value = "restored";

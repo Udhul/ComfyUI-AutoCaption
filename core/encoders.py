@@ -90,13 +90,19 @@ def index_files(name):
     mapping = document.get("weight_map") if isinstance(document, dict) else None
     if not isinstance(mapping, dict) or not mapping:
         raise ValueError("Encoder index must contain a nonempty weight_map object.")
-    shards = {}
     expected = {}
     for tensor, filename in mapping.items():
         if not isinstance(tensor, str) or not tensor:
             raise ValueError("Encoder index tensor names must be nonempty strings.")
         if tensor.rsplit(".", 1)[-1] in PACKED_WEIGHT_NAMES:
             raise ValueError("Packed or quantized tensor weights require their own compatible loader. Use ordinary BF16/FP16/FP32 safetensors here, or a supported GGUF with ComfyUI-GGUF.")
+        if not isinstance(filename, str):
+            raise ValueError("Encoder shard filenames must be strings.")
+        expected.setdefault(filename, set()).add(tensor)
+    shards = {}
+    # An index contains thousands of tensor names but only a few shard files.
+    # Resolve and stat each file once, including expensive cache symlink checks.
+    for filename in expected:
         relative = _relative_name(filename, ".safetensors")
         shard = path.parent / str(relative)
         if not folder_paths.is_within_directory(str(root), str(shard)):
@@ -104,10 +110,15 @@ def index_files(name):
         if not shard.is_file():
             raise ValueError(f"Encoder shard is missing: {filename}.")
         shards[filename] = shard
-        expected.setdefault(filename, set()).add(tensor)
     if len({path.resolve() for path in shards.values()}) != len(shards):
         raise ValueError("Encoder index refers to the same shard through multiple names.")
     return path, shards, expected
+
+
+def _source_stamp(path):
+    """Notice replacement as well as modification, even when mtime is preserved."""
+    stat = path.stat()
+    return (str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
 
 
 def source_fingerprint(name):
@@ -116,8 +127,7 @@ def source_fingerprint(name):
     records = []
     config = index.parent / "config.json"
     for path in [index, *shards.values(), *([config] if config.is_file() else [])]:
-        stat = path.stat()
-        records.append((str(path.resolve()), stat.st_size, stat.st_mtime_ns))
+        records.append(_source_stamp(path))
     return hashlib.sha256(json.dumps(records).encode()).hexdigest()
 
 
@@ -126,8 +136,10 @@ def load_sharded_state_dict(name):
     from comfy import model_management, utils
 
     _, shards, expected = index_files(name)
+    stamps = {}
     for filename, path in shards.items():
         model_management.throw_exception_if_processing_interrupted()
+        stamps[filename] = _source_stamp(path)
         try:
             with safe_open(str(path), framework="pt", device="cpu") as handle:
                 names = set(handle.keys())
@@ -136,6 +148,8 @@ def load_sharded_state_dict(name):
                         raise ValueError("Encoder weights must be ordinary BF16/FP16/FP32 tensors. Packed and quantized weights require a compatible loader.")
         except (OSError, ValueError, SafetensorError) as exc:
             raise ValueError(f"Cannot read safetensors shard {filename}: {exc}.") from None
+        if _source_stamp(path) != stamps[filename]:
+            raise ValueError(f"Encoder shard {filename} changed while validating; retry with a stable snapshot.")
         if names != expected[filename]:
             missing = expected[filename] - names
             extra = names - expected[filename]
@@ -145,11 +159,15 @@ def load_sharded_state_dict(name):
     try:
         for filename, path in shards.items():
             model_management.throw_exception_if_processing_interrupted()
+            if _source_stamp(path) != stamps[filename]:
+                raise ValueError(f"Encoder shard {filename} changed while loading; retry with a stable snapshot.")
             current = utils.load_torch_file(str(path), safe_load=True)
-            if set(current) != expected[filename]:
+            if set(current) != expected[filename] or _source_stamp(path) != stamps[filename]:
                 raise ValueError(f"Encoder shard {filename} changed while loading; retry with a stable snapshot.")
             state.update(current)
             current = None
+        if any(_source_stamp(shards[filename]) != stamp for filename, stamp in stamps.items()):
+            raise ValueError("Encoder checkpoint changed while loading; retry with a stable snapshot.")
         return state
     except BaseException as exc:
         state.clear()
@@ -220,7 +238,11 @@ def load_sharded_encoder(name, encoder_type, device="default", disable_dynamic=F
     state = load_sharded_state_dict(name)
     try:
         model_management.throw_exception_if_processing_interrupted()
-        if sd.detect_te_model(state) is None and "transformer.resblocks.0.ln_1.weight" not in state:
+        try:
+            native_type = sd.detect_te_model(state)
+        except (KeyError, IndexError):
+            raise ValueError("Encoder checkpoint has incomplete or malformed architecture signatures. Use a complete checkpoint matching the selected native encoder type.") from None
+        if native_type is None and "transformer.resblocks.0.ln_1.weight" not in state:
             raise ValueError("ComfyUI does not recognize this encoder architecture. Use an exact checkpoint supported by your diffusion model; GGUF, AWQ and GPTQ require their own compatible loaders.")
         validate_native_state_dict(state, clip_type)
         model_management.throw_exception_if_processing_interrupted()

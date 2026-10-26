@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
+from .json_utils import parse_json
+
 
 DEFAULT_URLS = {
     "lmstudio": "http://127.0.0.1:1234",
@@ -36,12 +38,20 @@ COMMON_FIELDS = {
     "temperature", "top_p", "top_k", "seed", "max_tokens", "max_output_tokens",
     "reasoning", "thinking_budget", "json_schema", "advanced", "stop",
 }
+LMSTUDIO_LOAD_OPTIONS = {"context_length", "eval_batch_size", "num_experts",
+                        "flash_attention", "offload_kv_cache_to_gpu"}
 
 
 def normalize_base_url(provider: str, value: str) -> str:
     """Canonicalize documented API suffixes so lifecycle locks share one endpoint."""
+    if not isinstance(value, str):
+        raise ValueError("Base URL must be an HTTP(S) endpoint.")
     base_url = (value.strip() or DEFAULT_URLS[provider]).rstrip("/")
-    parsed = urlsplit(base_url)
+    try:
+        parsed = urlsplit(base_url)
+        parsed.port
+    except ValueError:
+        raise ValueError("Base URL must contain a valid hostname and port.") from None
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("Base URL must be an HTTP(S) endpoint without credentials, query, or fragment.")
     if provider == "lmstudio":
@@ -74,11 +84,35 @@ class ModelConfig:
             raise ValueError("Lifecycle must be server_default or managed.")
         if not isinstance(self.load_options, dict):
             raise ValueError("Load options must be a JSON object.")
+        if not all(isinstance(key, str) for key in self.load_options):
+            raise ValueError("Load option names must be strings.")
+        try:
+            options = parse_json(json.dumps(self.load_options, allow_nan=False))
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("Load options must contain finite JSON values.") from None
+        if self.provider == "lmstudio":
+            unknown = set(options) - LMSTUDIO_LOAD_OPTIONS
+            if unknown:
+                raise ValueError(f"Unsupported LM Studio load options: {', '.join(sorted(unknown))}.")
+            for name, value in options.items():
+                boolean = name in {"flash_attention", "offload_kv_cache_to_gpu"}
+                if (boolean and not isinstance(value, bool)) or (not boolean and type(value) not in (int, float)):
+                    raise ValueError(f"LM Studio load option {name} must be {'a boolean' if boolean else 'a number'}.")
+        if isinstance(self.timeout, bool) or not isinstance(self.timeout, (int, float)):
+            raise ValueError("Request timeout must be a positive finite number.")
+        try:
+            valid_timeout = self.timeout > 0 and math.isfinite(self.timeout)
+        except OverflowError:
+            valid_timeout = False
+        if not valid_timeout:
+            raise ValueError("Request timeout must be a positive finite number.")
+        if not isinstance(self.model, str):
+            raise ValueError("Model ID must be text.")
         if not isinstance(self.api_key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}|", self.api_key_env):
             raise ValueError("API key setting must name an environment variable, not contain a secret.")
         object.__setattr__(self, "base_url", normalize_base_url(self.provider, self.base_url))
         object.__setattr__(self, "model", self.model.strip())
-        object.__setattr__(self, "load_options", dict(self.load_options))
+        object.__setattr__(self, "load_options", options)
 
 
 @dataclass(frozen=True)
@@ -136,9 +170,9 @@ def parse_parameters(value: dict | str | None) -> dict:
         return {}
     if isinstance(value, str):
         try:
-            value = json.loads(value)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Generation parameters must be valid JSON: {exc.msg}.") from None
+            value = parse_json(value)
+        except ValueError as exc:
+            raise ValueError(f"Generation parameters must be valid JSON: {exc}") from None
     if not isinstance(value, dict):
         raise ValueError("Generation parameters must be a JSON object.")
     if not all(isinstance(key, str) for key in value):
@@ -153,7 +187,7 @@ def parse_parameters(value: dict | str | None) -> dict:
         if key not in result:
             continue
         item = result[key]
-        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or (isinstance(item, float) and not math.isfinite(item)):
             raise ValueError(f"{key} must be a finite number.")
         if item < limits[0] or (limits[1] is not None and item > limits[1]):
             raise ValueError(f"{key} must be between {limits[0]} and {limits[1] or 'the provider limit'}.")
@@ -176,7 +210,7 @@ def parse_parameters(value: dict | str | None) -> dict:
         raise ValueError(f"advanced cannot override request routing or content: {', '.join(sorted(forbidden))}.")
     try:
         json.dumps(result, allow_nan=False)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         raise ValueError("Generation parameters must contain finite JSON values.") from None
     return result
 
@@ -185,10 +219,6 @@ class Provider:
     """REST serialization and discovery; the model handle owns lifecycle ordering."""
 
     def __init__(self, config: ModelConfig, transport=None):
-        if config.provider not in DEFAULT_URLS:
-            raise ValueError(f"Unknown provider: {config.provider}.")
-        if config.timeout <= 0 or not math.isfinite(config.timeout):
-            raise ValueError("Request timeout must be a positive number.")
         self.config = config
         self.provider = config.provider
         self.base_url = config.base_url
@@ -222,23 +252,34 @@ class Provider:
             headers["anthropic-version"] = ANTHROPIC_VERSION
         return headers
 
-    def _error(self, status: int, data: Any) -> ProviderError:
+    def _error(self, status: int, data: Any, method="GET") -> ProviderError:
+        """Use safe protocol diagnostics, never server messages that may echo inputs."""
         error = data.get("error", data) if isinstance(data, dict) else {}
-        detail = error.get("message", "") if isinstance(error, dict) else error
-        detail = detail if isinstance(detail, str) else ""
-        key = os.environ.get(self.config.api_key_env or DEFAULT_KEY_ENVS[self.provider], "")
-        if key:
-            detail = detail.replace(key, "[redacted]")
-        detail = re.sub(r"(?i)bearer\s+\S+", "Bearer [redacted]", detail)
-        detail = " ".join(detail.split())[:500]
         advice = {
             400: "Check model capabilities and generation parameters.",
             401: "Check the API key environment variable and server authentication.",
             403: "Check API key permissions and model access.",
             404: "Check the base URL and model ID; LM Studio native REST requires 0.4.0 or newer.",
+            408: "The server timed out; check server availability and request limits.",
+            413: "The request is too large; reduce the number or size of images or prompt length.",
+            422: "Check model capabilities and generation parameter types/ranges.",
             429: "The provider is rate limited or out of quota; retry later.",
         }.get(status, "Check the provider server logs and availability.")
-        return ProviderError(f"{self.provider} HTTP {status}: {detail or advice}" + (f" {advice}" if detail else ""), status)
+        code = error.get("code") or error.get("type") if isinstance(error, dict) else None
+        # Only recognized codes influence diagnostics; even arbitrary code/param
+        # fields from a proxy can contain private request content.
+        if isinstance(code, str):
+            advice = {
+                "context_length_exceeded": "The model's context limit was exceeded; shorten prompts, reduce images/output tokens, or increase supported context length.",
+                "insufficient_quota": "The provider account has insufficient quota; check its billing and usage limits.",
+                "model_not_found": "Check the model ID and your account's access to that model.",
+                "invalid_api_key": "Check the API key environment variable and server authentication.",
+                "unsupported_parameter": "A generation parameter is unsupported by this model; remove optional overrides or check its documented capabilities.",
+            }.get(code, advice)
+        uncertain = method == "POST" and (status == 408 or status >= 500)
+        if uncertain:
+            advice += " Server completion is unknown; the request was not replayed."
+        return ProviderError(f"{self.provider} HTTP {status}: {advice}", status, uncertain)
 
     async def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
         headers = self._headers()
@@ -253,12 +294,12 @@ class Provider:
                         data = await response.json(content_type=None)
                     except (ValueError, UnicodeDecodeError):
                         if response.status >= 300:
-                            raise self._error(response.status, {}) from None
-                        raise ProviderError(f"{self.provider} returned invalid JSON. Check the API base URL.") from None
+                            raise self._error(response.status, {}, method) from None
+                        raise ProviderError(f"{self.provider} returned invalid JSON. Check the API base URL.", request_may_be_running=method == "POST") from None
                     if response.status >= 300:
-                        raise self._error(response.status, data)
+                        raise self._error(response.status, data, method)
                     if not isinstance(data, dict):
-                        raise ProviderError(f"{self.provider} returned an unexpected response shape.")
+                        raise ProviderError(f"{self.provider} returned an unexpected response shape.", request_may_be_running=method == "POST")
                     return data
         except TimeoutError:
             raise ProviderError(f"{self.provider} request timed out after {self.config.timeout:g}s. Increase timeout or check the server; the request was not replayed.", request_may_be_running=method == "POST") from None
@@ -326,10 +367,6 @@ class Provider:
         """Explicitly load a local-service model; hosted APIs need no loading."""
         options = self.config.load_options or {}
         if self.provider == "lmstudio":
-            allowed = {"context_length", "eval_batch_size", "flash_attention", "num_experts", "offload_kv_cache_to_gpu"}
-            unknown = set(options) - allowed
-            if unknown:
-                raise ValueError(f"Unsupported LM Studio load options: {', '.join(sorted(unknown))}.")
             for info in await self.list_models():
                 instances = [item for item in _items(info.metadata.get("loaded_instances"))
                              if isinstance(item.get("id"), str) and item["id"]]
@@ -492,7 +529,10 @@ class Provider:
                 if images:
                     content["images"] = [image.split(",", 1)[1] for image in images]
                 messages.append(content)
-                body = {"model": model_id, "messages": messages, "stream": False, "options": sampling}
+                # Ollama resolves runtime options afresh for every request. Keep
+                # managed context/device settings rather than reverting after load.
+                options = dict(self.config.load_options) if self.config.lifecycle == "managed" else {}
+                body = {"model": model_id, "messages": messages, "stream": False, "options": {**options, **sampling}}
                 if tokens is not None:
                     body["options"]["num_predict"] = tokens
                 if "stop" in params:
@@ -569,6 +609,10 @@ class Provider:
                 message = data.get("message") or {}
                 if not isinstance(message, dict):
                     message = {}
+                if message.get("tool_calls"):
+                    raise ProviderError("Ollama returned a tool call, not a final caption. Tool execution is not supported.")
+                if data.get("done_reason") == "length":
+                    notices.append("The response reached its output token limit and may be truncated.")
                 thinking = message.get("thinking", "")
             else:
                 choices = _items(data.get("choices"))
@@ -600,5 +644,10 @@ class Provider:
         if not isinstance(text, str) or not text.strip():
             raise ProviderError(f"{self.provider} returned no final text. Check the model, token limit, and any refusal in the server logs.")
         usage = data.get("usage") or data.get("stats") or {}
+        if wire_provider == "ollama":
+            usage = {key: data[key] for key in ("prompt_eval_count", "prompt_eval_cached_count", "eval_count",
+                                               "prompt_eval_duration", "eval_duration", "load_duration", "total_duration")
+                     if isinstance(data.get(key), (int, float)) and not isinstance(data[key], bool)
+                     and (isinstance(data[key], int) or math.isfinite(data[key]))}
         return Generation(text, thinking, usage if isinstance(usage, dict) else {}, notices,
                           self.last_model_id or "")

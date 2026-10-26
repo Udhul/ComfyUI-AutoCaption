@@ -50,12 +50,15 @@ def _files(folder: str, recursive: bool, caption_format: str, skip_captioned: bo
         raise ValueError(f"Dataset input folder does not exist: {folder or '.'}")
     extension = _caption_extension(caption_format)
     candidates = root.rglob("*") if recursive else root.glob("*")
-    paths = sorted(
-        (path for path in candidates if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS),
-        key=lambda path: (path.relative_to(root).as_posix().casefold(), path.as_posix()),
-    )
+    paths = []
+    for path in candidates:
+        throw_exception_if_processing_interrupted()
+        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+            paths.append(path)
+    paths.sort(key=lambda path: (path.relative_to(root).as_posix().casefold(), path.as_posix()))
     pairs = []
     for path in paths:
+        throw_exception_if_processing_interrupted()
         name = path.relative_to(root).as_posix()
         image = _contained(root, name)
         caption = _contained(root, str(PurePosixPath(name).with_suffix(extension)))
@@ -98,9 +101,13 @@ def _caption_bytes(caption: str, caption_format: str) -> bytes:
     return caption.encode("utf-8")
 
 
-def _scalar(value):
-    """Extract a widget value from ComfyUI's list-input calling convention."""
-    return value[0] if isinstance(value, list) else value
+def _scalar(value, name):
+    """Require one common policy instead of silently discarding linked values."""
+    if isinstance(value, (list, tuple)):
+        if len(value) != 1:
+            raise ValueError(f"Dataset {name} requires one value per node.")
+        return value[0]
+    return value
 
 
 def _strings(value) -> list[str]:
@@ -122,9 +129,16 @@ def _images(value) -> list[torch.Tensor]:
         raise ValueError("Dataset images must be ComfyUI IMAGE tensors (B, H, W, C).")
     if not value.shape[1] or not value.shape[2]:
         raise ValueError("Dataset images must have nonempty height and width.")
-    if not value.is_floating_point() or not torch.isfinite(value).all():
+    if not value.is_floating_point():
         raise ValueError("Dataset images must contain finite floating-point pixels.")
-    return [value[index:index + 1] for index in range(value.shape[0])]
+    images = []
+    for index in range(value.shape[0]):
+        throw_exception_if_processing_interrupted()
+        image = value[index:index + 1]
+        if not torch.isfinite(image).all():
+            raise ValueError("Dataset images must contain finite floating-point pixels.")
+        images.append(image)
+    return images
 
 
 def _atomic_write(root: Path, path: Path, data: bytes, overwrite: bool) -> bool:
@@ -153,7 +167,7 @@ def _atomic_write(root: Path, path: Path, data: bytes, overwrite: bool) -> bool:
 
 
 class LoadDataset(io.ComfyNode):
-    """Load a page of image/caption pairs without resizing differently sized images."""
+    """Load ordered pages from one dataset without resizing differently sized images."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -162,7 +176,7 @@ class LoadDataset(io.ComfyNode):
             node_id="AutoCaptionLoadDataset",
             display_name="Load Dataset",
             category="autocaption/dataset",
-            description="Load image/caption pairs from ComfyUI/input. Images retain their dimensions; lists share the same order.",
+            description="Load image/caption pairs from one ComfyUI/input folder. Page indices can be a list; empty pages are skipped. Images retain their dimensions; lists share the same order.",
             inputs=[
                 io.String.Input("folder", default="", tooltip="Relative to ComfyUI/input; empty selects the input root."),
                 io.Boolean.Input("recursive", default=False),
@@ -170,24 +184,37 @@ class LoadDataset(io.ComfyNode):
                 io.Boolean.Input("skip_captioned", default=False, tooltip="Skip images with an existing matching sidecar, including empty sidecars."),
                 io.Int.Input("batch_size", default=32, min=1, max=100000),
                 io.Int.Input("batch_index", default=0, min=0, max=1000000, control_after_generate=True,
-                             tooltip="Zero-based page. Choose increment after generation to advance pages on repeated queue runs."),
+                             tooltip="Zero-based page or linked page-index list. Choose increment after generation to advance pages on repeated queue runs."),
             ],
             outputs=[
                 io.Image.Output("images", is_output_list=True),
                 io.String.Output("filenames", is_output_list=True),
                 io.String.Output("captions", is_output_list=True),
             ],
+            is_input_list=True,
         )
 
     @classmethod
     def execute(cls, folder="", recursive=False, caption_format="txt", skip_captioned=False, batch_size=32, batch_index=0) -> io.NodeOutput:
-        """Decode a selected page to RGB tensors, silently blocking past its end."""
-        if batch_size < 1 or batch_index < 0:
+        """Combine pages before blocking, so an empty page cannot hide valid siblings."""
+        folder, recursive, caption_format, skip_captioned, batch_size = [
+            _scalar(value, name) for name, value in (
+                ("folder", folder), ("recursive", recursive), ("caption_format", caption_format),
+                ("skip_captioned", skip_captioned), ("batch_size", batch_size),
+            )
+        ]
+        if not isinstance(recursive, bool) or not isinstance(skip_captioned, bool):
+            raise ValueError("Dataset recursive and skip_captioned controls must be booleans.")
+        indexes = batch_index if isinstance(batch_index, (list, tuple)) else [batch_index]
+        if (not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1
+                or any(not isinstance(index, int) or isinstance(index, bool) or index < 0 for index in indexes)):
             raise ValueError("Dataset batch size must be positive and batch index must be nonnegative.")
+        if not indexes:
+            return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(3)))
         pairs = _files(folder, recursive, caption_format, skip_captioned)
-        start = batch_index * batch_size
         images, filenames, captions = [], [], []
-        for name, path, caption_path in pairs[start:start + batch_size]:
+        selected = (pair for index in indexes for pair in pairs[index * batch_size:(index + 1) * batch_size])
+        for name, path, caption_path in selected:
             throw_exception_if_processing_interrupted()
             try:
                 with Image.open(path) as image:
@@ -206,8 +233,14 @@ class LoadDataset(io.ComfyNode):
     @classmethod
     def fingerprint_inputs(cls, folder="", recursive=False, caption_format="txt", skip_captioned=False, batch_size=32, batch_index=0):
         """Invalidate ComfyUI's cache when source membership or file metadata changes."""
+        folder, recursive, caption_format = [_scalar(value, name) for name, value in
+                                             (("folder", folder), ("recursive", recursive), ("caption_format", caption_format))]
+        # ComfyUI fingerprints linked inputs before their values are available.
+        if folder is None or recursive is None or caption_format is None:
+            return float("nan")
         records = []
         for name, image, caption in _files(folder, recursive, caption_format, False):
+            throw_exception_if_processing_interrupted()
             metadata = []
             for path in (image, caption):
                 stat = path.stat() if path.exists() else None
@@ -246,10 +279,15 @@ class SaveDataset(io.ComfyNode):
     @classmethod
     def execute(cls, filenames, captions, folder="captions", caption_format="txt", overwrite=False, images=None) -> io.NodeOutput:
         """Validate the entire pairing before writing individual files atomically."""
+        folder, caption_format, overwrite = [_scalar(value, name) for name, value in
+                                             (("folder", folder), ("caption_format", caption_format), ("overwrite", overwrite))]
+        if not isinstance(overwrite, bool):
+            raise ValueError("Dataset overwrite must be a boolean.")
         names, texts, image_items = _strings(filenames), _strings(captions), _images(images)
-        folder, caption_format, overwrite = _scalar(folder), _scalar(caption_format), _scalar(overwrite)
         if len(names) != len(texts) or (images is not None and len(names) != len(image_items)):
             raise ValueError("Dataset filenames, captions, and connected images must have exactly matching counts.")
+        if not names:
+            return io.NodeOutput(*([ExecutionBlocker(None)] for _ in range(2)))
         root = _contained(Path(folder_paths.get_output_directory()), folder)
         extension = _caption_extension(caption_format)
         try:
@@ -258,6 +296,7 @@ class SaveDataset(io.ComfyNode):
             raise ValueError("Dataset captions must contain valid UTF-8 text.") from None
         destinations, seen = [], set()
         for name in names:
+            throw_exception_if_processing_interrupted()
             if not name or PurePosixPath(name).name in ("", ".", ".."):
                 raise ValueError("Dataset filenames must contain a file name.")
             source = _contained(root, name)
@@ -272,8 +311,15 @@ class SaveDataset(io.ComfyNode):
                     seen.add(path)
             destinations.append((caption_path, image_path))
 
-        saved_paths, statuses = [], []
         output_root = Path(folder_paths.get_output_directory()).resolve()
+        for path in seen:
+            for parent in path.parents:
+                if parent in seen or (parent.exists() and not parent.is_dir()):
+                    raise ValueError("Dataset output paths conflict: a file cannot also be an output directory.")
+                if parent == output_root:
+                    break
+
+        saved_paths, statuses = [], []
         for index, (caption_path, image_path) in enumerate(destinations):
             throw_exception_if_processing_interrupted()
             saved_paths.append(caption_path.relative_to(output_root).as_posix())

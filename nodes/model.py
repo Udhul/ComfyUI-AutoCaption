@@ -1,9 +1,8 @@
 """Reusable model configuration and explicit resource control nodes."""
 
-import json
-
 from comfy_api.latest import io
 
+from ..core.json_utils import parse_json
 from ..core.model import ModelHandle, unload_handle
 from ..core.providers import ModelConfig
 
@@ -42,13 +41,15 @@ class ModelLoader(io.ComfyNode):
     @classmethod
     def execute(cls, provider, base_url, model, model_override="", api_key_env="", vision_only=False,
                 lifecycle="server_default", load_options="{}", timeout=120):
+        if not isinstance(model, str) or not isinstance(model_override, str):
+            raise ValueError("Model selections must be text IDs.")
         selected = (model_override or model).strip()
         if not selected or selected == MODEL_PLACEHOLDER:
             raise ValueError("Refresh models or enter a model ID in model_override.")
         try:
-            options = json.loads(load_options or "{}")
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Load options must be a JSON object: {exc.msg}.") from None
+            options = parse_json("{}" if load_options == "" else load_options)
+        except ValueError as exc:
+            raise ValueError(f"Load options: {exc}") from None
         if not isinstance(options, dict):
             raise ValueError("Load options must be a JSON object.")
         if options and lifecycle != "managed":
@@ -73,7 +74,13 @@ class UnloadModel(io.ComfyNode):
 
     @classmethod
     async def execute(cls, model_proxy, text):
-        handle = model_proxy[0] if isinstance(model_proxy, list) else model_proxy
+        if isinstance(model_proxy, (list, tuple)):
+            if len(model_proxy) != 1:
+                raise ValueError("Connect exactly one Model Connection to each Unload Model node.")
+            model_proxy = model_proxy[0]
+        if not isinstance(model_proxy, ModelHandle):
+            raise ValueError("Connect a Model Connection to Unload Model.")
+        handle = model_proxy
         status = await unload_handle(handle)
         return io.NodeOutput(text if isinstance(text, list) else [text], status)
 

@@ -1,5 +1,6 @@
 """Regression coverage for saved workflows and reusable list/text utilities."""
 
+import json
 import sys
 from types import SimpleNamespace
 
@@ -133,3 +134,117 @@ def test_legacy_schema_is_offline_and_preserves_saved_model_values(monkeypatch):
     assert lms.LMStudioCaptioner.validate_inputs(
         model_name="saved-model [vlm]", message="caption", host="localhost", port=1234,
     ) is True
+
+
+def test_legacy_reasoning_cleanup_preserves_literal_caption_tags():
+    def caption(content, **message):
+        return lms.LMStudioCaptioner._caption_text({"choices": [{"message": {"content": content, **message}}]})
+
+    literal = "A sign reads <think>carefully</think> beside a door."
+    assert caption(literal) == literal
+    assert caption("<think>reason one</think>\n<think>reason two</think>\n" + literal) == literal
+    assert caption(literal, reasoning_content="separate thinking") == literal
+    with pytest.raises(RuntimeError, match="unfinished thinking"):
+        caption("<think>truncated reasoning")
+
+
+@pytest.mark.parametrize("data", [
+    [], {"choices": [None]}, {"choices": [{"message": "not an object"}]},
+    {"choices": [{"message": {"content": {"unexpected": "object"}}}]},
+    {"choices": [{"message": {"content": "   "}}]},
+    {"choices": [{"message": {"content": "refusal", "refusal": "declined"}}]},
+    {"choices": [{"message": {"content": "tool input"}, "finish_reason": "tool_calls"}]},
+])
+def test_legacy_never_accepts_malformed_or_unfinished_content_as_caption(data):
+    with pytest.raises(RuntimeError):
+        lms.LMStudioCaptioner._caption_text(data)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "connection", 408, 500, 501, 502, 503, 504, 599, "invalid_json"])
+def test_legacy_uncertain_server_completion_never_races_unload(monkeypatch, failure):
+    events = []
+
+    def post(*args, **kwargs):
+        events.append("request")
+        if failure == "timeout":
+            raise lms.requests.Timeout("sensitive payload")
+        if failure == "connection":
+            raise lms.requests.ConnectionError("sensitive payload")
+        response = lms.requests.Response()
+        response.status_code = failure if isinstance(failure, int) else 200
+        response._content = b"<html>sensitive payload</html>"
+        return response
+
+    monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
+    monkeypatch.setattr(lms.requests, "post", post)
+    monkeypatch.setattr(lms.LMStudioCaptioner, "_unload_model", lambda *_: events.append("unload"))
+    with pytest.raises(RuntimeError, match="completion is unknown") as exc:
+        lms.LMStudioCaptioner.execute(
+            model_name=["example [vlm]"], message=["caption", "second"], temperature=[0.7], seed=[0],
+            host=["localhost"], port=[1234], unload_model=[True], offload_models=[False],
+            inference_mode=["per_input"],
+        )
+    assert "sensitive payload" not in str(exc.value)
+    assert events == ["request"]
+
+
+@pytest.mark.parametrize("failure", ["bad_request", "empty_text", "tool_turn"])
+def test_legacy_known_completed_errors_still_unload(monkeypatch, failure):
+    events = []
+
+    def post(*args, **kwargs):
+        events.append("request")
+        response = lms.requests.Response()
+        response.status_code = 400 if failure == "bad_request" else 200
+        choice = {"message": {"content": "" if failure == "empty_text" else "tool arguments"}}
+        if failure == "tool_turn":
+            choice["finish_reason"] = "tool_calls"
+        response._content = json.dumps({"choices": [choice]}).encode()
+        return response
+
+    monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
+    monkeypatch.setattr(lms.requests, "post", post)
+    monkeypatch.setattr(lms.LMStudioCaptioner, "_unload_model", lambda *_: events.append("unload"))
+    with pytest.raises(RuntimeError):
+        lms.LMStudioCaptioner.execute(
+            model_name=["example [vlm]"], message=["caption"], temperature=[0.7], seed=[0],
+            host=["localhost"], port=[1234], unload_model=[True], offload_models=[False],
+            inference_mode=["per_input"],
+        )
+    assert events == ["request", "unload"]
+
+
+def test_invalid_legacy_request_does_not_release_comfy_models(monkeypatch):
+    events = []
+    monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
+    monkeypatch.setattr(lms.model_management, "unload_all_models", lambda: events.append("release"))
+    with pytest.raises(RuntimeError, match="non-empty message"):
+        lms.LMStudioCaptioner.execute(
+            model_name=["example [vlm]"], message=[""], temperature=[0.7], seed=[0],
+            host=["localhost"], port=[1234], unload_model=[True], offload_models=[True],
+            inference_mode=["per_input"],
+        )
+    assert events == []
+
+
+def test_legacy_successful_batch_keeps_order_and_unloads_once(monkeypatch):
+    events = []
+
+    def post(url, **kwargs):
+        text = kwargs["json"]["messages"][0]["content"]
+        events.append(("request", text))
+        response = lms.requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"choices": [{"message": {"content": "<think>reason</think>caption:" + text}}]}).encode()
+        return response
+
+    monkeypatch.setattr(lms, "save_config_settings", lambda *_: None)
+    monkeypatch.setattr(lms.requests, "post", post)
+    monkeypatch.setattr(lms.LMStudioCaptioner, "_unload_model", lambda host, port, name: events.append(("unload", name)))
+    result = lms.LMStudioCaptioner.execute(
+        model_name=["example [vlm]"], message=["first", "second"], temperature=[0.7], seed=[0],
+        host=["localhost"], port=[1234], unload_model=[True], offload_models=[False],
+        inference_mode=["per_input"],
+    )
+    assert result.result[0] == ["caption:first", "caption:second"]
+    assert events == [("request", "first"), ("request", "second"), ("unload", "example")]

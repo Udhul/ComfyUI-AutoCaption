@@ -163,6 +163,33 @@ async def test_connected_empty_generation_input_silently_skips_native_encoder(pr
     assert clip.calls == [] and provider.calls == []
 
 
+async def test_mixed_empty_dataset_pages_caption_and_save_valid_siblings(provider, tmp_path, monkeypatch):
+    from PIL import Image
+    from autocaption.nodes import dataset
+
+    source, destination = tmp_path / "input", tmp_path / "output"
+    source.mkdir()
+    destination.mkdir()
+    Image.new("RGB", (5, 3), (20, 20, 20)).save(source / "a.png")
+    Image.new("RGB", (7, 4), (80, 80, 80)).save(source / "b.png")
+    monkeypatch.setattr(dataset.folder_paths, "get_input_directory", lambda: str(source))
+    monkeypatch.setattr(dataset.folder_paths, "get_output_directory", lambda: str(destination))
+
+    loaded = await schedule(LoadDataset, folder=[""], batch_size=[1], batch_index=[9, 1, 0])
+    generated = await schedule(Inference, model_proxy=[connection()], prompt=loaded[1], image=loaded[0])
+    saved = await schedule(dataset.SaveDataset, filenames=loaded[1], captions=generated[0],
+                           images=loaded[0], folder=["captions"])
+
+    assert saved == [["captions/b.txt", "captions/a.txt"], ["saved", "saved"]]
+    assert (destination / "captions/b.txt").read_text() == "caption:b.png"
+    assert (destination / "captions/a.txt").read_text() == "caption:a.png"
+    with Image.open(destination / "captions/b.png") as image:
+        assert image.size == (7, 4) and image.getpixel((0, 0)) == (80, 80, 80)
+    requests = [call for call in provider.calls if call["action"] == "generate"]
+    assert [call["prompt"] for call in requests] == ["b.png", "a.png"]
+    assert all(len(call["images"]) == 1 for call in requests)
+
+
 @pytest.mark.parametrize("encoder_type,image_key", [
     (TextEncodeQwenImageEdit, "image"),
     (TextEncodeQwenImageEditPlus, "image1"),
