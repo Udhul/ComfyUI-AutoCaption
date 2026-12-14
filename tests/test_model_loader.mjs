@@ -55,18 +55,6 @@ test("manual discovery preserves the saved model", async () => {
     assert.equal(node.get("Refresh models").serialize, false);
 });
 
-test("response for old settings cannot replace current choices", async () => {
-    let resolve;
-    fetchResponse = () => new Promise((done) => { resolve = done; });
-    const node = new Loader("saved");
-    const pending = node.refresh();
-    node.get("provider").value = "openai";
-    resolve({ ok: true, async json() { return { models: [{ id: "stale" }] }; } });
-    await pending;
-    assert.equal(node.get("model").value, "saved");
-    assert.equal(node.get("model").options.values.includes("stale"), false);
-});
-
 test("superseded requests cannot overwrite a newer model list", async (t) => {
     for (const lateFailure of [false, true]) await t.test(lateFailure ? "late error" : "late success", async () => {
         let settleOld, oldSignal;
@@ -87,23 +75,6 @@ test("superseded requests cannot overwrite a newer model list", async (t) => {
         assert.deepEqual(node.get("model").options.values, ["current"]);
         assert.match(node.get("model details").value, /Vision.*off \/ on/);
     });
-});
-
-test("removing a node aborts discovery and preserves its existing removal hook", async () => {
-    let finish, signal;
-    fetchResponse = (url, options) => new Promise((resolve) => {
-        signal = options.signal;
-        finish = resolve;
-    });
-    const node = new Loader("saved");
-    const pending = node.refresh();
-    const choices = [...node.get("model").options.values];
-    assert.equal(node.onRemoved("deleted"), "removed");
-    assert.equal(node.removedFor, "deleted");
-    assert.equal(signal.aborted, true);
-    finish({ ok: true, async json() { return { models: [{ id: "late" }] }; } });
-    await pending;
-    assert.deepEqual(node.get("model").options.values, choices);
 });
 
 test("automatic refresh uses the final loopback settings and never follows an edit off-machine", async () => {

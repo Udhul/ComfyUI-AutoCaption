@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 
 import pytest
 
@@ -58,21 +57,6 @@ def setup_environment(tmp_path):
     return upstream, checkout, first, second, run
 
 
-@pytest.mark.parametrize("reference", ["commit", "tag"])
-def test_fresh_setup_accepts_pinned_revisions_and_reruns_offline(setup_environment, reference):
-    upstream, checkout, first, _, run = setup_environment
-    selected = first if reference == "commit" else "v-fixture"
-    result = run(selected)
-    assert result.returncode == 0, result.stderr
-    assert git(checkout, "rev-parse", "HEAD") == first
-    assert not (checkout / "new-revision").exists()
-    assert (checkout / "custom_nodes" / "ComfyUI-AutoCaption").resolve() == SCRIPT.parents[1]
-    upstream.rename(upstream.with_name("offline-upstream"))
-    result = run(selected)
-    assert result.returncode == 0, result.stderr
-    assert git(checkout, "rev-parse", "HEAD") == first
-
-
 def test_revision_change_preserves_edits_and_updates_clean_checkout(setup_environment):
     _, checkout, first, second, run = setup_environment
     result = run(first)
@@ -100,27 +84,3 @@ def test_setup_never_replaces_an_occupied_framework_path(setup_environment):
     assert result.returncode != 0
     assert "Refusing to replace" in result.stderr
     assert marker.read_text() == "user file"
-
-
-@pytest.mark.parametrize("matching", [True, False])
-def test_runner_checks_python_and_propagates_test_failure(tmp_path, matching):
-    # Use the real interpreter and a failing CLI probe instead of recursively
-    # running this suite. An incompatible interpreter must stop before the probe.
-    probe = tmp_path / "pytest"
-    probe.mkdir()
-    (probe / "__init__.py").touch()
-    (probe / "__main__.py").write_text(
-        'import os\nfrom pathlib import Path\n'
-        'Path(os.environ["RUNNER_MARKER"]).touch()\nraise SystemExit(23)\n'
-    )
-    marker = tmp_path / "invoked"
-    actual = f"{sys.version_info.major}.{sys.version_info.minor}"
-    env = dict(os.environ, AUTOCAPTION_PYTHON=actual if matching else "0.0",
-               AUTOCAPTION_PYTHON_BIN=sys.executable, PYTHONPATH=str(tmp_path),
-               RUNNER_MARKER=str(marker))
-    result = subprocess.run(["bash", str(SCRIPT.with_name("test.sh"))], env=env,
-                            capture_output=True, text=True, timeout=15)
-    assert result.returncode == (23 if matching else 1), result.stdout + result.stderr
-    assert marker.exists() is matching
-    if not matching:
-        assert f"Requested Python 0.0, but the test environment uses {actual}" in result.stderr

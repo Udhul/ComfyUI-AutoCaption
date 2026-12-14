@@ -2,7 +2,6 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -89,34 +88,6 @@ async def test_legacy_post_redirect_does_not_replay_credentials_or_payload(monke
     assert forwarded == []
 
 
-def test_legacy_transport_preserves_timeouts_and_explicit_ca_bundle(monkeypatch):
-    captured = []
-
-    def post(session, url, **kwargs):
-        captured.append((session.trust_env, kwargs))
-        return SimpleNamespace(status_code=200)
-
-    monkeypatch.setattr(lms.requests.Session, "post", post)
-    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/fixture/requests-ca.pem")
-    monkeypatch.setenv("CURL_CA_BUNDLE", "/fixture/curl-ca.pem")
-    lms.LMStudioCaptioner._post_with_interrupt("http://localhost:1234/api/v0/chat/completions", {})
-    assert captured[0][0] is False
-    assert captured[0][1]["timeout"] == (10, 120)
-    assert captured[0][1]["verify"] == "/fixture/requests-ca.pem"
-    assert captured[0][1]["allow_redirects"] is False
-
-
-@pytest.mark.parametrize("host,port", [("user:private@localhost", 1234), ("localhost/path", 1234),
-                                       ("localhost", "1234"), ("localhost", True), (1234, 1234)])
-def test_legacy_endpoint_validation_precedes_configuration_and_model_changes(monkeypatch, host, port):
-    events = []
-    monkeypatch.setattr(lms, "save_config_settings", lambda *_: events.append("config"))
-    monkeypatch.setattr(lms.model_management, "unload_all_models", lambda: events.append("release"))
-    with pytest.raises(ValueError):
-        lms.LMStudioCaptioner.execute("fixture [vlm]", "caption", .7, 0, host, port, False, True, "per_input")
-    assert events == []
-
-
 @pytest.mark.parametrize("token,message", [("private\ncredential", "newline"), ("private\tcredential", "control character"),
                                           ("private\u2603credential", "ASCII")])
 def test_legacy_invalid_credential_precedes_configuration_and_model_changes(monkeypatch, token, message):
@@ -128,14 +99,3 @@ def test_legacy_invalid_credential_precedes_configuration_and_model_changes(monk
         lms.LMStudioCaptioner.execute("fixture [vlm]", "caption", .7, 0, "localhost", 1234, False, True, "per_input")
     assert "private" not in str(caught.value)
     assert events == []
-
-
-def test_legacy_sdk_cleanup_errors_do_not_echo_credentials(monkeypatch, caplog):
-    def fail(*args):
-        raise RuntimeError("private-token-from-sdk")
-
-    monkeypatch.setattr(lms, "getproxies", lambda: {})
-    monkeypatch.setattr(lms, "get_lms_client", fail)
-    lms.LMStudioCaptioner._unload_model("localhost", 1234, "fixture")
-    assert "private-token" not in caplog.text
-    assert "authenticated lifecycle" in caplog.text

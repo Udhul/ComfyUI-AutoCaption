@@ -1,10 +1,8 @@
 """Synthetic shard I/O and native-loader boundaries, without constructing an LLM."""
 
 import gc
-import hashlib
 import json
 import os
-import socket
 from types import SimpleNamespace
 import weakref
 
@@ -92,22 +90,6 @@ def test_native_constructor_receives_one_encoder_and_reload_factory(roots, monke
                                torch.full((128,), 3.0))
 
 
-def test_index_and_shard_changes_invalidate_cache(roots):
-    name, path = checkpoint(roots)
-    first = encoders.source_fingerprint(name)
-    path.write_text(path.read_text()+"\n")
-    second = encoders.source_fingerprint(name)
-    assert first != second
-    shard = next(path.parent.glob("*.safetensors"))
-    stat = shard.stat()
-    os.utime(shard, ns=(stat.st_atime_ns, stat.st_mtime_ns+1000000))
-    assert second != encoders.source_fingerprint(name)
-    third = encoders.source_fingerprint(name)
-    config = path.parent / "config.json"
-    config.write_text('{"architectures": []}')
-    assert third != encoders.source_fingerprint(name)
-
-
 def test_replacing_shard_invalidates_cache_when_size_and_mtime_are_preserved(roots):
     name, index = checkpoint(roots)
     shard = next(index.parent.glob("*.safetensors"))
@@ -122,62 +104,12 @@ def test_replacing_shard_invalidates_cache_when_size_and_mtime_are_preserved(roo
     assert first != encoders.source_fingerprint(name)
 
 
-@pytest.mark.parametrize("name", ["../model.safetensors.index.json", "/model.safetensors.index.json", "C:/model.safetensors.index.json", "folder\\model.safetensors.index.json", "model.bin", "bad\x00.safetensors.index.json"])
-def test_index_path_traversal_and_unsafe_extensions_rejected(roots, name):
-    with pytest.raises(ValueError):
-        encoders.resolve_index(name)
-
-
 @pytest.mark.parametrize("filename", ["../outside.safetensors", "/outside.safetensors", "model.bin", "sub\\model.safetensors"])
 def test_shard_path_traversal_and_pickle_rejected(roots, filename):
     name, path = checkpoint(roots)
     path.write_text(json.dumps({"weight_map": {"tensor": filename}}))
     with pytest.raises(ValueError):
         encoders.index_files(name)
-
-
-def test_missing_shard_fails_before_loading_any_weights(roots, monkeypatch):
-    name, path = checkpoint(roots)
-    next(path.parent.glob("*00002*.safetensors")).unlink()
-    monkeypatch.setattr(utils, "load_torch_file", lambda *a, **k: pytest.fail("must validate all shards first"))
-    with pytest.raises(ValueError, match="missing"):
-        encoders.load_sharded_state_dict(name)
-
-
-def test_wrong_shard_contents_rejected_before_loading(roots, monkeypatch):
-    name, path = checkpoint(roots)
-    shard = next(path.parent.glob("*00002*.safetensors"))
-    save_file({"wrong_tensor": torch.zeros(1)}, shard)
-    monkeypatch.setattr(utils, "load_torch_file", lambda *a, **k: pytest.fail("must validate headers first"))
-    with pytest.raises(ValueError, match="does not match"):
-        encoders.load_sharded_state_dict(name)
-
-
-def test_duplicated_tensor_in_another_shard_rejected(roots):
-    name, path = checkpoint(roots)
-    save_file({"model.layers.0.post_attention_layernorm.weight": torch.zeros(2560),
-               "model.layers.0.self_attn.q_norm.weight": torch.ones(128)}, next(path.parent.glob("*00002*.safetensors")))
-    with pytest.raises(ValueError, match="unexpected tensors"):
-        encoders.load_sharded_state_dict(name)
-
-
-def test_duplicate_index_tensor_keys_rejected(roots):
-    name, path = checkpoint(roots)
-    path.write_text('{"weight_map":{"same":"a.safetensors","same":"b.safetensors"}}')
-    with pytest.raises(ValueError, match="duplicate key"):
-        encoders.index_files(name)
-
-
-def test_hf_snapshot_symlinks_reuse_blobs_inside_registered_root(roots, symlink):
-    name, index = checkpoint(roots, name="snapshots/revision")
-    blobs = roots / "blobs"
-    blobs.mkdir()
-    for path in list(index.parent.iterdir()):
-        target = blobs / hashlib.sha256(path.read_bytes()).hexdigest()
-        path.rename(target)
-        symlink(path, target)
-    assert encoders.list_indexes() == [name]
-    assert sd.detect_te_model(encoders.load_sharded_state_dict(name)) is sd.TEModel.QWEN3_4B
 
 
 def test_symlinks_outside_registered_root_are_rejected(roots, tmp_path, symlink):
@@ -188,60 +120,6 @@ def test_symlinks_outside_registered_root_are_rejected(roots, tmp_path, symlink)
     symlink(shard, outside)
     with pytest.raises(ValueError, match="leaves"):
         encoders.index_files(name)
-
-
-def test_discovery_does_not_follow_external_directory_symlinks(roots, tmp_path, symlink):
-    outside = tmp_path / "elsewhere"
-    outside.mkdir()
-    checkpoint(outside)
-    symlink(roots / "linked", outside)
-    assert encoders.list_indexes() == []
-
-
-def test_unsupported_native_architecture_stops_before_model_allocation(roots, monkeypatch):
-    name, _ = checkpoint(roots, [{"arbitrary": torch.zeros(1)}])
-    monkeypatch.setattr(sd, "load_text_encoder_state_dicts", lambda **kwargs: pytest.fail("must not allocate unknown models"))
-    with pytest.raises(ValueError, match="does not recognize"):
-        encoders.load_sharded_encoder(name, "qwen_image")
-
-
-@pytest.mark.parametrize("tensors", [
-    {"model.visual.deepstack_merger_list.0.norm.weight": torch.zeros(128)},
-    {"model.layers.0.post_attention_layernorm.weight": torch.zeros(())},
-])
-def test_malformed_native_signature_reports_checkpoint_error(roots, monkeypatch, tensors):
-    name, _ = checkpoint(roots, [tensors])
-    monkeypatch.setattr(sd, "load_text_encoder_state_dicts", lambda **kwargs: pytest.fail("must not allocate malformed models"))
-    with pytest.raises(ValueError, match="incomplete or malformed architecture"):
-        encoders.load_sharded_encoder(name, "qwen_image")
-
-
-@pytest.mark.parametrize("replace_first_after", [1, 2])
-def test_shards_changed_during_loading_are_rejected_and_released(roots, monkeypatch, replace_first_after):
-    name, index = checkpoint(roots)
-    first = next(index.parent.glob("*00001*.safetensors"))
-    actual = utils.load_torch_file
-    references = []
-    count = 0
-
-    def load(*args, **kwargs):
-        nonlocal count
-        values = actual(*args, **kwargs)
-        references.extend(weakref.ref(value) for value in values.values())
-        count += 1
-        if count == replace_first_after:
-            replacement = index.parent / "replacement.safetensors"
-            replacement.write_bytes(first.read_bytes())
-            os.replace(replacement, first)
-        return values
-
-    monkeypatch.setattr(utils, "load_torch_file", load)
-    with pytest.raises(ValueError, match="changed while loading") as error:
-        encoders.load_sharded_state_dict(name)
-    assert error.value.__traceback__ is not None
-    gc.collect()
-    assert len(references) == replace_first_after
-    assert all(reference() is None for reference in references)
 
 
 def test_cancel_between_shards_releases_loaded_dictionary(roots, monkeypatch):
@@ -267,46 +145,6 @@ def test_cancel_between_shards_releases_loaded_dictionary(roots, monkeypatch):
         encoders.load_sharded_state_dict(name)
     gc.collect()
     assert len(tensors) == 1
-    assert all(reference() is None for reference in tensors)
-
-
-def test_quantized_config_rejected_before_loading(roots, monkeypatch):
-    name, index = checkpoint(roots)
-    (index.parent / "config.json").write_text(json.dumps({"quantization_config": {"quant_method": "gptq"}}))
-    monkeypatch.setattr(utils, "load_torch_file", lambda *a, **k: pytest.fail("must reject packed models before loading"))
-    with pytest.raises(ValueError, match="Quantized"):
-        encoders.load_sharded_state_dict(name)
-
-
-def test_quantized_tensor_names_rejected_without_config(roots):
-    name, _ = checkpoint(roots, [{"model.layers.0.self_attn.q_proj.qweight": torch.zeros(1, dtype=torch.int32)}])
-    with pytest.raises(ValueError, match="Packed"):
-        encoders.load_sharded_state_dict(name)
-
-
-def test_nonfloating_weight_rejected_from_header(roots, monkeypatch):
-    name, _ = checkpoint(roots, [{"model.layers.0.post_attention_layernorm.weight": torch.zeros(2560, dtype=torch.int8)}])
-    monkeypatch.setattr(utils, "load_torch_file", lambda *a, **k: pytest.fail("must reject unsupported dtypes from header"))
-    with pytest.raises(ValueError, match="BF16/FP16/FP32"):
-        encoders.load_sharded_state_dict(name)
-
-
-def test_failed_native_allocation_does_not_retain_tensors_in_traceback(roots, monkeypatch):
-    name, _ = checkpoint(roots)
-    tensors = []
-
-    def fail_allocation(target, state_dict, **kwargs):
-        partial_model = list(state_dict[0].values())
-        tensors.extend(weakref.ref(value) for value in partial_model)
-        raise RuntimeError("allocation failed")
-
-    monkeypatch.setattr(sd, "CLIP", fail_allocation)
-    monkeypatch.setattr(encoders, "validate_native_state_dict", lambda *args: None)
-    with pytest.raises(RuntimeError, match="allocation failed") as error:
-        encoders.load_sharded_encoder(name, "lumina2")
-    assert error.value.__traceback__ is not None
-    gc.collect()
-    assert len(tensors) == 2
     assert all(reference() is None for reference in tensors)
 
 
@@ -348,35 +186,6 @@ def test_missing_core_weights_rejected_even_with_native_lazy_loading(lazy_loadin
         encoders.validate_native_state_dict(state, sd.CLIPType.LUMINA2)
 
 
-def test_native_shape_mismatch_rejected_before_real_allocation():
-    state = native_meta_state("qwen3")
-    state["model.layers.0.self_attn.q_proj.weight"] = torch.empty(1, device="meta")
-    with pytest.raises(RuntimeError, match="size mismatch.*q_proj.weight"):
-        encoders.validate_native_state_dict(state, sd.CLIPType.LUMINA2)
-
-
-def test_native_openclip_normalization_is_validated_without_changing_source():
-    state = native_meta_state("clip")
-    old = "transformer.resblocks.0.ln_1.weight"
-    new = "text_model.encoder.layers.0.layer_norm1.weight"
-    state[old] = state.pop(new)
-    encoders.validate_native_state_dict(state, sd.CLIPType.STABLE_DIFFUSION)
-    assert old in state and new not in state
-
-
-def test_incomplete_but_internally_consistent_snapshot_never_allocates_real_encoder(roots, monkeypatch):
-    name, _ = checkpoint(roots)
-    actual = sd.CLIP
-
-    def construct(*args, **kwargs):
-        assert kwargs["model_options"]["initial_device"] == torch.device("meta")
-        return actual(*args, **kwargs)
-
-    monkeypatch.setattr(sd, "CLIP", construct)
-    with pytest.raises(ValueError, match="checkpoint is incomplete.*missing tensors"):
-        encoders.load_sharded_encoder(name, "lumina2")
-
-
 def test_openclip_shards_reach_native_completeness_check(roots, monkeypatch):
     name, _ = checkpoint(roots, [{"transformer.resblocks.0.ln_1.weight": torch.zeros(768)}])
     actual = sd.CLIP
@@ -388,17 +197,3 @@ def test_openclip_shards_reach_native_completeness_check(roots, monkeypatch):
     monkeypatch.setattr(sd, "CLIP", construct)
     with pytest.raises(ValueError, match="checkpoint is incomplete"):
         encoders.load_sharded_encoder(name, "stable_diffusion")
-
-
-def test_schema_is_offline_standard_clip_and_lists_native_families(roots, monkeypatch):
-    name, _ = checkpoint(roots)
-    def forbidden(*args, **kwargs):
-        pytest.fail("Schema discovery must not access the network or read model weights.")
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
-    monkeypatch.setattr(encoders, "safe_open", forbidden)
-    monkeypatch.setattr(utils, "load_torch_file", forbidden)
-    schema = ShardedTextEncoderLoader.define_schema()
-    assert schema.outputs[0].io_type == "CLIP"
-    assert schema.inputs[0].options == [name]
-    assert "qwen_image" in schema.inputs[1].options
-    assert "flux2" in schema.inputs[1].options

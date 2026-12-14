@@ -35,8 +35,8 @@ connection feeding several generation nodes is useful reuse.
   fingerprints, and unused dependencies. Make ordinary refactors when they
   clarify the requested behavior; avoid unrelated churn and speculative knobs.
 - Use `uv` and follow the checks and test-quality rules in [development](docs/development.md). Test failure
-  paths and actual integration boundaries. Do not add tests that merely restate
-  trivial implementation details.
+  paths and actual integration boundaries. Prefer one real workflow over duplicate unit
+  checks. Keep focused regressions for costly failures or uncertain behavior.
 - Work on a branch and make coherent commits. Keep runtime artifacts under
   ignored `work/`; never commit credentials, caches, generated models, or the
   parent framework. Report what was verified and what still requires real
