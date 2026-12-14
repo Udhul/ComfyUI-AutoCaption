@@ -4,6 +4,7 @@ import test from "node:test";
 
 test("frontend dependencies resolve within the ComfyUI deployment prefix", async () => {
     for (const [file, dependencies] of [
+        ["generation.js", ["app.js"]],
         ["model_loader.js", ["app.js", "api.js"]],
         ["show_text.js", ["app.js", "widgets.js"]],
     ]) {

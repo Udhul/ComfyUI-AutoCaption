@@ -4,7 +4,8 @@ import test from "node:test";
 
 let extension;
 let fetchResponse;
-globalThis.__discoveryTestApp = { registerExtension(value) { extension = value; } };
+let notice;
+globalThis.__discoveryTestApp = { extensionManager: { toast: { add(value) { notice = value; } } }, registerExtension(value) { extension = value; } };
 globalThis.__discoveryTestApi = { async fetchApi(...args) { return fetchResponse(...args); } };
 const source = (await readFile(new URL("../js/model_loader.js", import.meta.url), "utf8"))
     .replace('import { app } from "../../scripts/app.js";', "const app = globalThis.__discoveryTestApp;")
@@ -48,8 +49,8 @@ test("discovery is explicit and preserves the saved model", async () => {
     await node.refresh();
     assert.equal(node.get("model").value, "saved-model");
     assert.deepEqual(node.get("model").options.values, ["saved-model", "new-model"]);
-    assert.match(node.get("Model list").value, /saved selection retained/);
-    assert.equal(node.get("Model list").serialize, false);
+    assert.match(notice.detail, /Saved model retained/);
+    assert.equal(node.get("Refresh models").serialize, false);
 });
 
 test("placeholder is replaced only after a successful refresh", async () => {
@@ -67,7 +68,7 @@ test("failed refresh leaves selection and choices intact", async () => {
     await node.refresh();
     assert.equal(node.get("model").value, "saved");
     assert.deepEqual(node.get("model").options.values, options);
-    assert.equal(node.get("Model list").value, "Server unavailable");
+    assert.equal(notice.detail, "Server unavailable");
 });
 
 test("response for old settings cannot replace current choices", async () => {
@@ -80,7 +81,7 @@ test("response for old settings cannot replace current choices", async () => {
     await pending;
     assert.equal(node.get("model").value, "saved");
     assert.equal(node.get("model").options.values.includes("stale"), false);
-    assert.match(node.get("Model list").value, /Settings changed/);
+    assert.match(node.get("Refresh models").label, /Settings changed/);
 });
 
 test("superseded requests cannot overwrite a newer model list", async (t) => {
@@ -94,14 +95,14 @@ test("superseded requests cannot overwrite a newer model list", async (t) => {
         });
         const node = new Loader();
         const first = node.refresh();
-        fetchResponse = async () => ({ ok: true, async json() { return { models: [{ id: "current" }] }; } });
+        fetchResponse = async () => ({ ok: true, async json() { return { models: [{ id: "current", vision: true, reasoning: ["off", "on"] }] }; } });
         await node.refresh();
         assert.equal(oldSignal.aborted, true);
         settleOld();
         await first;
         assert.equal(node.get("model").value, "current");
         assert.deepEqual(node.get("model").options.values, ["current"]);
-        assert.equal(node.get("Model list").value, "1 models available.");
+        assert.match(node.get("Refresh models").label, /Vision.*off\/on/);
     });
 });
 
@@ -135,7 +136,7 @@ test("changing provider settings marks choices stale without clearing the saved 
     assert.equal(calls, 1);
     assert.equal(node.get("model").value, "saved");
     assert.deepEqual(node.get("model").options.values, ["saved"]);
-    assert.match(node.get("Model list").value, /Settings changed/);
+    assert.match(node.get("Refresh models").label, /Settings changed/);
 });
 
 test("loading a workflow restores an ID absent from initial options", () => {

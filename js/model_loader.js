@@ -40,12 +40,26 @@ app.registerExtension({
             const result = onNodeCreated?.apply(this, arguments);
             const node = this;
             let activeRequest;
+            let models = [];
+            const model = widget(node, modelName);
+            const manual = widget(node, "model_override");
+            function report(message, severity = "info") {
+                refresh.label = "Refresh models";
+                app.extensionManager?.toast?.add({severity, summary: "AutoCaption", detail: message, life: 5000});
+            }
+            function showCapabilities() {
+                const current = models.find(item => item.id === model.value);
+                const notes = ["Refresh models"];
+                if (current?.vision != null) notes.push(current.vision ? "Vision" : "Text only");
+                if (current?.reasoning?.length) notes.push("Reasoning " + current.reasoning.join("/"));
+                refresh.label = notes.join(" · ");
+            }
             const refresh = node.addWidget("button", "Refresh models", null, async () => {
                 activeRequest?.abort();
                 const controller = new AbortController();
                 activeRequest = controller;
                 const requested = settings(node, legacy);
-                status.value = "Loading model list…";
+                refresh.label = "Refreshing models…";
                 node.setDirtyCanvas(true, true);
                 try {
                     const response = await api.fetchApi(legacy ? "/autocaption/legacy-models" : "/autocaption/models", {
@@ -57,36 +71,50 @@ app.registerExtension({
                     const data = await response.json();
                     if (controller.signal.aborted) return;
                     if (JSON.stringify(requested) !== JSON.stringify(settings(node, legacy))) {
-                        status.value = "Settings changed. Refresh models again.";
+                        refresh.label = "Settings changed · Refresh models";
                         return;
                     }
                     if (!response.ok || data.error) {
-                        status.value = data.error || "Could not list models. Check server settings.";
+                        report(data.error || "Could not list models. Check server settings.", "error");
                         return;
                     }
-                    const model = widget(node, modelName);
-                    const ids = [...new Set((data.models ?? []).map((item) => item.id).filter(Boolean))];
-                    if (!model) return;
+                    models = data.models ?? [];
+                    const ids = [...new Set(models.map(item => item.id).filter(Boolean))];
                     const selected = model.value;
                     const hasSelection = selected && !PLACEHOLDERS.has(selected);
                     model.options.values = hasSelection && !ids.includes(selected) ? [selected, ...ids] : ids;
                     if (!hasSelection) model.value = ids[0] ?? placeholder;
                     if (!model.options.values.length) model.options.values = [placeholder];
-                    status.value = ids.length
-                        ? `${ids.length} models available${hasSelection && !ids.includes(selected) ? "; saved selection retained" : ""}.`
-                        : legacy ? "No models listed. Download an LLM or VLM in LM Studio." : "No models listed. Enter a model ID manually.";
+                    if (!ids.length) report(legacy ? "No models listed in LM Studio." : "No models listed. Enter a manual model ID under Advanced.", "warn");
+                    else if (hasSelection && !ids.includes(selected)) report("Saved model retained. Choose another model to switch.", "warn");
+                    else showCapabilities();
                 } catch (error) {
                     if (!controller.signal.aborted && error.name !== "AbortError") {
-                        status.value = "Could not refresh models. Check the ComfyUI connection and try again.";
+                        report("Could not refresh models. Check the ComfyUI connection and try again.", "error");
                     }
                 } finally {
                     node.setDirtyCanvas(true, true);
                 }
             }, { serialize: false });
             refresh.serialize = false;
-            const status = node.addWidget("text", "Model list", legacy ? "Refresh models from LM Studio." : "Refresh models or enter a model ID.", () => {}, { serialize: false });
-            status.serialize = false;
-            status.disabled = true;
+            if (!legacy && node.setSize) node.setSize([node.size[0], node.computeSize()[1]]);
+            const select = model.callback;
+            model.callback = function () {
+                const result = select?.apply(this, arguments);
+                if (manual) manual.value = "";
+                showCapabilities();
+                return result;
+            };
+            if (manual) {
+                const edit = manual.callback;
+                manual.callback = function () {
+                    const result = edit?.apply(this, arguments);
+                    if (manual.value.trim()) model.value = manual.value.trim();
+                    preserveSelection(node, modelName);
+                    showCapabilities();
+                    return result;
+                };
+            }
 
             const settingNames = legacy ? ["host", "port"] : ["provider", "base_url", "api_key_env", "vision_only"];
             for (const name of settingNames) {
@@ -96,7 +124,8 @@ app.registerExtension({
                 input.callback = function () {
                     const result = callback?.apply(this, arguments);
                     activeRequest?.abort();
-                    status.value = "Settings changed. Refresh models again.";
+                    models = [];
+                    refresh.label = "Settings changed · Refresh models";
                     node.setDirtyCanvas(true, true);
                     return result;
                 };
@@ -114,6 +143,8 @@ app.registerExtension({
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function () {
             const result = onConfigure?.apply(this, arguments);
+            const manual = widget(this, "model_override")?.value?.trim();
+            if (manual) widget(this, modelName).value = manual;
             preserveSelection(this, modelName);
             return result;
         };

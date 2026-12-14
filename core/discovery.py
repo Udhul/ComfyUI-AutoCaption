@@ -6,9 +6,8 @@ import re
 from aiohttp import web
 
 from .json_utils import parse_json
-from .providers import ModelConfig, Provider, ProviderError
+from .providers import DEFAULT_URLS, ModelConfig, Provider, ProviderError
 
-PROVIDERS = {"lmstudio", "openai", "openai_compatible", "anthropic", "ollama"}
 DISCOVERY_TIMEOUT = 10
 
 
@@ -21,7 +20,7 @@ async def discover_models(request):
         if not isinstance(payload, dict):
             raise ValueError("Expected a JSON object.")
         provider = payload.get("provider", "lmstudio")
-        if not isinstance(provider, str) or provider not in PROVIDERS:
+        if not isinstance(provider, str) or provider not in DEFAULT_URLS:
             raise ValueError("Choose a supported provider.")
         base_url = payload.get("base_url", "")
         api_key_env = payload.get("api_key_env", "")
@@ -70,7 +69,10 @@ async def discover_models(request):
     unique = {}
     for model in models:
         if model.id and (not vision_only or model.vision is not False):
-            unique[model.id] = {"id": model.id, "name": model.name, "vision": model.vision}
+            item = {"id": model.id, "name": model.name, "vision": model.vision}
+            if provider == "lmstudio" and model.reasoning_options:
+                item["reasoning"] = model.reasoning_options
+            unique[model.id] = item
     return web.json_response({"models": list(unique.values())})
 
 

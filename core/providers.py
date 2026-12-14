@@ -131,6 +131,16 @@ class ModelInfo:
     vision: bool | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def reasoning_options(self):
+        caps = _mapping(self.metadata.get("capabilities"))
+        allowed = _mapping(caps.get("reasoning")).get("allowed_options")
+        if isinstance(allowed, list):
+            return [item for item in allowed if item in REASONING]
+        if "reasoning" not in caps and isinstance(self.metadata.get("capabilities"), dict):
+            return []
+        return None
+
 
 @dataclass
 class Generation:
@@ -580,12 +590,12 @@ class Provider:
                 body["max_output_tokens"] = tokens
             if reasoning != "default":
                 selected = "off" if reasoning == "none" else reasoning
-                allowed = _mapping(caps.get("reasoning")).get("allowed_options")
-                allowed = allowed if isinstance(allowed, list) else ["off", "on", "low", "medium", "high"]
-                if (isinstance(raw_caps, dict) and "reasoning" not in raw_caps) or selected not in allowed:
-                    choices = ", ".join(item for item in allowed if isinstance(item, str)) if "reasoning" in caps else ""
+                allowed = info.reasoning_options
+                if allowed is None:
+                    allowed = ["off", "on", "low", "medium", "high"]
+                if selected not in allowed:
                     raise ValueError(f"Unsupported LM Studio reasoning '{reasoning}'. Choose default"
-                                     + (f" or one of: {choices}." if choices else ". This model exposes no reasoning control."))
+                                     + (f" or one of: {', '.join(allowed)}." if allowed else ". This model exposes no reasoning control."))
                 else:
                     body["reasoning"] = selected
             path = "/api/v1/chat"

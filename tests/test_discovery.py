@@ -44,12 +44,12 @@ def test_models_are_deduplicated_and_metadata_is_private(monkeypatch):
     configs = stub_provider(monkeypatch, [
         ModelInfo("vision", "Vision", True, {"secret": "must-not-leak"}),
         ModelInfo("unknown", "Unknown"),
-        ModelInfo("vision", "Vision", True),
+        ModelInfo("vision", "Vision", True, {"capabilities": {"reasoning": {"allowed_options": ["off", "on", "private"]}}}),
     ])
     status, body = discover({"provider": "lmstudio", "base_url": "http://localhost:1234"})
     assert status == 200
     assert body == {"models": [
-        {"id": "vision", "name": "Vision", "vision": True},
+        {"id": "vision", "name": "Vision", "vision": True, "reasoning": ["off", "on"]},
         {"id": "unknown", "name": "Unknown", "vision": None},
     ]}
     assert configs[0].timeout == 10
