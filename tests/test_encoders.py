@@ -84,7 +84,7 @@ def test_native_constructor_receives_one_encoder_and_reload_factory(roots, monke
     assert arguments == (name, encoder_type, "cpu")
     # Reloading must re-read the shared source, not reuse retained tensor state.
     save_file({"model.layers.0.self_attn.q_norm.weight": torch.full((128,), 3.0)},
-              next(index.parent.glob("*00002*.safetensors")))
+              index.parent / "model-00002-of-00002.safetensors")
     reloaded = factory(*arguments, disable_dynamic=True)
     assert reloaded.cached_patcher_init[0] is encoders.reload_sharded_patcher
     assert calls[1][1]["disable_dynamic"] is True
@@ -168,33 +168,33 @@ def test_duplicate_index_tensor_keys_rejected(roots):
         encoders.index_files(name)
 
 
-def test_hf_snapshot_symlinks_reuse_blobs_inside_registered_root(roots):
+def test_hf_snapshot_symlinks_reuse_blobs_inside_registered_root(roots, symlink):
     name, index = checkpoint(roots, name="snapshots/revision")
     blobs = roots / "blobs"
     blobs.mkdir()
     for path in list(index.parent.iterdir()):
         target = blobs / hashlib.sha256(path.read_bytes()).hexdigest()
         path.rename(target)
-        path.symlink_to(target)
+        symlink(path, target)
     assert encoders.list_indexes() == [name]
     assert sd.detect_te_model(encoders.load_sharded_state_dict(name)) is sd.TEModel.QWEN3_4B
 
 
-def test_symlinks_outside_registered_root_are_rejected(roots, tmp_path):
+def test_symlinks_outside_registered_root_are_rejected(roots, tmp_path, symlink):
     name, path = checkpoint(roots)
     shard = next(path.parent.glob("*.safetensors"))
     outside = tmp_path / "outside.safetensors"
     shard.rename(outside)
-    shard.symlink_to(outside)
+    symlink(shard, outside)
     with pytest.raises(ValueError, match="leaves"):
         encoders.index_files(name)
 
 
-def test_discovery_does_not_follow_external_directory_symlinks(roots, tmp_path):
+def test_discovery_does_not_follow_external_directory_symlinks(roots, tmp_path, symlink):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     checkpoint(outside)
-    (roots / "linked").symlink_to(outside, target_is_directory=True)
+    symlink(roots / "linked", outside)
     assert encoders.list_indexes() == []
 
 

@@ -12,12 +12,14 @@ import pytest
 import torch
 
 from autocaption.core import model as resource
-from autocaption.core.images import image_data_url
+from autocaption.core.images import image_batches, image_data_url
 from autocaption.core.model import ModelHandle
 from autocaption.core.providers import Generation, ModelConfig, ModelInfo, ProviderError
+from autocaption.nodes import inference
 from autocaption.nodes.inference import Generate, Inference
 from autocaption.nodes.model import ModelLoader, UnloadModel
-from autocaption.nodes.parameters import GenerationSettings
+from autocaption.nodes.parameters import Settings
+from autocaption.nodes.text_utils import TextJoiner
 from autocaption.nodes.logic import TextCondition
 from comfy import model_management
 from comfy_execution.graph_utils import ExecutionBlocker
@@ -238,13 +240,90 @@ def test_model_loader_is_configuration_only_and_manual_model_wins(backend):
     assert ModelLoader.validate_inputs("discovered-later") is True
 
 
-def test_settings_defaults_do_not_override_provider():
-    assert json.loads(GenerationSettings.execute().result[0]) == {"advanced": {}}
-    settings = json.loads(GenerationSettings.execute(temperature=0.5, max_tokens=512).result[0])
-    assert settings["temperature"] == 0.5
-    assert settings["max_tokens"] == 512
-    with pytest.raises(ValueError, match="cannot override"):
-        GenerationSettings.execute(advanced='{"model":"other"}')
+@pytest.mark.parametrize("values", [
+    {"temperature": float("nan")}, {"seed": 1.5},
+    {"parameters": '{"temperature":0.1,"temperature":0.9}'},
+    {"prompt_template": ["{prompt}", 7]}, {"system_prompt": {}},
+    {"fallback_text": False}, {"release_comfy_models": "false"},
+])
+async def test_generation_config_errors_precede_provider_or_memory_operations(backend, values):
+    with pytest.raises(ValueError):
+        await Inference.execute(handle(), "caption", **{"release_comfy_models": True, **values})
+    assert not backend.events
+
+
+def test_nested_schema_errors_are_reported_before_inference():
+    for schema in ['{"properties":{"prompt":{},"prompt":{}}}', '{"response_format":{}}']:
+        with pytest.raises(ValueError, match="duplicate|wrapper"):
+            Settings.execute(output={"output": "json_schema", "schema": schema})
+
+
+def test_loader_rejects_ambiguous_or_nonfinite_load_settings():
+    for options in ['{"context_length":2048,"context_length":4096}', '{"context_length":NaN}']:
+        with pytest.raises(ValueError):
+            ModelLoader.execute("lmstudio", "", "model", lifecycle="managed", load_options=options)
+
+
+async def test_manual_unload_rejects_multiple_connections_before_accessing_server(backend):
+    with pytest.raises(ValueError, match="exactly one"):
+        await UnloadModel.execute([handle(), handle()], ["caption"])
+    assert not backend.events
+
+
+def test_joiner_does_not_silently_discard_multiple_separators():
+    with pytest.raises(ValueError, match="one separator"):
+        TextJoiner.execute(["cat", "dog"], [",", "\n"])
+
+
+def test_image_contract_errors_are_actionable_before_provider_work():
+    import numpy as np
+
+    with pytest.raises(ValueError, match="ComfyUI"):
+        image_batches(np.zeros((1, 4, 5, 3), dtype=np.float32))
+    with pytest.raises(ValueError, match="floating-point"):
+        image_data_url(torch.zeros((4, 5, 3), dtype=torch.uint8))
+
+
+async def test_prompt_variations_encode_the_repeated_reference_group_only_once(backend, monkeypatch):
+    calls = []
+
+    def encode(image):
+        calls.append(tuple(image.shape))
+        return image_data_url(image)
+
+    monkeypatch.setattr(inference, "image_data_url", encode)
+    images = torch.zeros(2, 4, 5, 3)
+    images[0, :, :, 0] = 1
+    images[1, :, :, 1] = 1
+    output = await Generate.execute(handle("openai_compatible", "server_default"), ["one", "two", "three"],
+                                    image=images, inference_mode="per_batch")
+    assert output.result[0] == ["caption: one", "caption: two", "caption: three"]
+    assert calls == [(4, 5, 3), (4, 5, 3)]
+    for _, _, prompt, _, urls, _ in backend.events:
+        pixels = []
+        for url in urls:
+            with Image.open(BytesIO(base64.b64decode(url.split(",", 1)[1]))) as image:
+                assert image.format == "PNG" and image.size == (5, 4)
+                pixels.append(image.getpixel((0, 0)))
+        assert pixels == [(255, 0, 0), (0, 255, 0)], prompt
+
+
+async def test_image_preparation_failure_does_not_reuse_a_partial_group(backend, monkeypatch):
+    calls = 0
+
+    def encode(image):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ValueError("fixture image failure")
+        return f"data:image/png;base64,fixture{calls}"
+
+    monkeypatch.setattr(inference, "image_data_url", encode)
+    output = await Generate.execute(handle("openai_compatible", "server_default"), ["one", "two"], image=torch.zeros(2, 4, 5, 3),
+                                    inference_mode="per_batch", on_error="continue")
+    assert calls == 4
+    assert [json.loads(status)["ok"] for status in output.result[2]] == [False, True]
+    assert backend.events[0][4] == ["data:image/png;base64,fixture3", "data:image/png;base64,fixture4"]
 
 
 def test_image_conversion_handles_noncontiguous_and_rejects_nonfinite():
@@ -293,19 +372,6 @@ async def test_prompt_controls_repeat_last_without_mutating_shared_connection(ba
         {"top_p": 0.8, "temperature": 0.9, "seed": 3},
     ]
     assert backend.events.count("load") == 1
-
-
-async def test_per_batch_preserves_reference_groups_and_prompt_variations(backend):
-    groups = [torch.zeros(2, 4, 5, 3), torch.ones(3, 2, 2, 3)]
-    output = await Inference.execute(handle(), ["compare first", "compare second"], image=groups,
-                                     inference_mode="per_batch", unload_after_execution=True)
-    calls = [event for event in backend.events if isinstance(event, tuple) and event[0] == "generate"]
-    assert output.result[0] == ["caption: compare first", "caption: compare second"]
-    assert [len(event[4]) for event in calls] == [2, 3]
-    assert backend.events[-1] == ("unload", "instance")
-    backend.events.clear()
-    await Inference.execute(handle(), ["first variation", "second variation"], image=groups[0], inference_mode="per_batch")
-    assert [len(event[4]) for event in backend.events if isinstance(event, tuple)] == [2, 2]
 
 
 async def test_parameter_batch_produces_variations_with_one_prompt(backend):

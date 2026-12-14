@@ -394,7 +394,7 @@ def main():
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         command = [
-            sys.executable, str(comfy / "main.py"), "--cpu", "--offline",
+            sys.executable, str(comfy / "main.py"), "--cpu", "--disable-api-nodes",
             "--listen", "127.0.0.1", "--port", str(port), "--disable-auto-launch",
             "--disable-all-custom-nodes", "--whitelist-custom-nodes", "ComfyUI-AutoCaption",
             "--user-directory", str(user_dir), "--output-directory", str(scratch / "output"),

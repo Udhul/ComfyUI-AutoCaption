@@ -9,7 +9,7 @@ import sys
 import pytest
 
 
-pytestmark = pytest.mark.skipif(not shutil.which("bash") or not shutil.which("git"), reason="Bash and Git are required")
+pytestmark = pytest.mark.skipif(os.name == "nt" or not shutil.which("bash") or not shutil.which("git"), reason="POSIX Bash and Git are required")
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "setup-dev.sh"
 
 

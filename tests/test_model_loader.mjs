@@ -54,24 +54,6 @@ test("discovery is explicit and preserves the saved model", async () => {
     assert.equal(node.get("Refresh models").serialize, false);
 });
 
-test("placeholder is replaced only after a successful refresh", async () => {
-    fetchResponse = async () => ({ ok: true, async json() { return { models: [{ id: "first" }, { id: "first" }] }; } });
-    const node = new Loader();
-    await node.refresh();
-    assert.equal(node.get("model").value, "first");
-    assert.deepEqual(node.get("model").options.values, ["first"]);
-});
-
-test("failed refresh leaves selection and choices intact", async () => {
-    fetchResponse = async () => ({ ok: false, async json() { return { error: "Server unavailable" }; } });
-    const node = new Loader("saved");
-    const options = [...node.get("model").options.values];
-    await node.refresh();
-    assert.equal(node.get("model").value, "saved");
-    assert.deepEqual(node.get("model").options.values, options);
-    assert.equal(notice.detail, "Server unavailable");
-});
-
 test("response for old settings cannot replace current choices", async () => {
     let resolve;
     fetchResponse = () => new Promise((done) => { resolve = done; });

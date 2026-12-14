@@ -133,26 +133,26 @@ def test_input_and_output_paths_reject_escapes(directories, path):
         dataset.SaveDataset.execute([path], ["caption"])
 
 
-def test_symlink_escapes_are_rejected(directories, tmp_path):
+def test_symlink_escapes_are_rejected(directories, tmp_path, symlink):
     input_dir, output_dir = directories
     outside = tmp_path / "outside"
     outside.mkdir()
     image(outside / "a.png")
-    (input_dir / "a.png").symlink_to(outside / "a.png")
+    symlink(input_dir / "a.png", outside / "a.png")
     with pytest.raises(ValueError, match="symlinks"):
         dataset.LoadDataset.execute()
-    (output_dir / "escape").symlink_to(outside, target_is_directory=True)
+    symlink(output_dir / "escape", outside)
     with pytest.raises(ValueError, match="symlinks"):
         dataset.SaveDataset.execute(["escape/a.png"], ["caption"], folder="")
     assert not (outside / "a.txt").exists()
 
 
-def test_caption_symlink_escape_is_rejected(directories, tmp_path):
+def test_caption_symlink_escape_is_rejected(directories, tmp_path, symlink):
     input_dir, _ = directories
     image(input_dir / "a.png")
     outside = tmp_path / "outside.txt"
     outside.write_text("external", encoding="utf-8")
-    (input_dir / "a.txt").symlink_to(outside)
+    symlink(input_dir / "a.txt", outside)
     with pytest.raises(ValueError, match="symlinks"):
         dataset.LoadDataset.execute()
 
@@ -203,7 +203,7 @@ def test_file_changes_invalidate_cache(directories):
     assert first != second
     old = caption.stat()
     caption.write_text("world", encoding="utf-8")
-    os.utime(caption, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
+    os.utime(caption, ns=(old.st_atime_ns, old.st_mtime_ns + 1_000_000_000))
     third = dataset.LoadDataset.fingerprint_inputs()
     assert second != third
     image(input_dir / "b.png")

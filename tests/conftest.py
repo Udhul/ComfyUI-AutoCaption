@@ -36,3 +36,15 @@ sys.modules["__init__"] = autocaption
 def package():
     """Return the extension loaded as a package, without a server or provider calls."""
     return autocaption
+
+
+@pytest.fixture
+def symlink():
+    def create(link, target):
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("This Windows account lacks symlink privileges")
+            raise
+    return create
