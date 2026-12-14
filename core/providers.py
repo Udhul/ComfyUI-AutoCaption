@@ -35,10 +35,16 @@ RESERVED_FIELDS = {
     "conversation", "background", "api_key", "headers", "base_url", "url",
     "authorization", "tools", "tool_choice", "integrations", "keep_alive",
 }
+SAMPLING = {
+    "temperature": (0, 2), "top_p": (0, 1), "min_p": (0, 1), "top_k": (0, None),
+    "repeat_penalty": (0, None), "presence_penalty": (-2, 2), "frequency_penalty": (-2, 2),
+    "seed": (0, None),
+}
 COMMON_FIELDS = {
-    "temperature", "top_p", "top_k", "seed", "max_tokens", "max_output_tokens",
+    *SAMPLING, "prompt_template", "max_tokens", "max_output_tokens",
     "reasoning", "thinking_budget", "json_schema", "advanced", "stop",
 }
+REASONING = ["default", "off", "on", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 LMSTUDIO_LOAD_OPTIONS = {"context_length", "eval_batch_size", "num_experts",
                         "flash_attention", "offload_kv_cache_to_gpu"}
 
@@ -170,10 +176,10 @@ def _text_blocks(value, block_type: str, field_name: str) -> str:
                    if item.get("type") == block_type and isinstance(item.get(field_name), str))
 
 
-def parse_parameters(value: dict | str | None) -> dict:
+def parse_parameters(value: dict | str | None, **overrides) -> dict:
     """Validate optional generation settings before any network or memory operation."""
     if value in (None, ""):
-        return {}
+        value = {}
     if isinstance(value, str):
         try:
             value = parse_json(value)
@@ -184,12 +190,12 @@ def parse_parameters(value: dict | str | None) -> dict:
     if not all(isinstance(key, str) for key in value):
         raise ValueError("Generation parameter names must be strings.")
     result = {key: item for key, item in value.items() if item is not None}
+    result.update(overrides)
     unknown = set(result) - COMMON_FIELDS
     if unknown:
         raise ValueError(f"Unknown generation settings: {', '.join(sorted(unknown))}. Put provider-specific fields inside advanced.")
-    for key, limits in {"temperature": (0, 2), "top_p": (0, 1), "top_k": (0, None),
-                        "seed": (0, None), "max_tokens": (1, None),
-                        "max_output_tokens": (1, None), "thinking_budget": (1024, None)}.items():
+    for key, limits in {**SAMPLING, "max_tokens": (1, None), "max_output_tokens": (1, None),
+                        "thinking_budget": (1, None)}.items():
         if key not in result:
             continue
         item = result[key]
@@ -197,14 +203,22 @@ def parse_parameters(value: dict | str | None) -> dict:
             raise ValueError(f"{key} must be a finite number.")
         if item < limits[0] or (limits[1] is not None and item > limits[1]):
             raise ValueError(f"{key} must be between {limits[0]} and {limits[1] or 'the provider limit'}.")
-        if key not in {"temperature", "top_p"} and not isinstance(item, int):
+        if key in {"seed", "top_k", "max_tokens", "max_output_tokens", "thinking_budget"} and not isinstance(item, int):
             raise ValueError(f"{key} must be an integer.")
     if "max_tokens" in result and "max_output_tokens" in result:
         raise ValueError("Use only one of max_tokens and max_output_tokens.")
-    if "json_schema" in result and not isinstance(result["json_schema"], dict):
-        raise ValueError("json_schema must be a JSON Schema object.")
-    if "reasoning" in result and not isinstance(result["reasoning"], str):
-        raise ValueError("reasoning must be a string, such as default, off, low, or high.")
+    if "prompt_template" in result:
+        template = result["prompt_template"]
+        if not isinstance(template, str) or "{prompt}" not in template:
+            raise ValueError("Include {prompt} in the prompt template so the input is preserved.")
+    if "json_schema" in result:
+        schema = result["json_schema"]
+        if not isinstance(schema, dict) or not schema or "json_schema" in schema or "response_format" in schema:
+            raise ValueError("Paste the JSON Schema itself, without a response_format or json_schema wrapper.")
+        if "properties" in schema and not isinstance(schema["properties"], dict):
+            raise ValueError("JSON Schema properties must be an object mapping field names to schemas.")
+    if result.get("reasoning", "default") not in REASONING:
+        raise ValueError("Unknown reasoning mode. Choose default, off, on or a supported effort level.")
     if "stop" in result and not (isinstance(result["stop"], str) or
                                   isinstance(result["stop"], list) and all(isinstance(s, str) for s in result["stop"])):
         raise ValueError("stop must be a string or list of strings.")
@@ -214,11 +228,50 @@ def parse_parameters(value: dict | str | None) -> dict:
     forbidden = {str(key) for key in advanced if str(key).lower() in RESERVED_FIELDS}
     if forbidden:
         raise ValueError(f"advanced cannot override request routing or content: {', '.join(sorted(forbidden))}.")
+    if "options" in advanced and not isinstance(advanced["options"], dict):
+        raise ValueError("advanced.options must be a JSON object.")
+    fields = advanced.keys() | advanced.get("options", {}).keys()
+    conflicts = fields.intersection(result)
+    for aliases in ({"max_tokens", "max_output_tokens", "num_predict", "max_completion_tokens"},
+                    {"json_schema", "format", "response_format"}, {"reasoning", "reasoning_effort", "think", "thinking"}):
+        if aliases.intersection(result):
+            conflicts.update(aliases.intersection(fields))
+    if conflicts:
+        raise ValueError(f"Set {', '.join(sorted(conflicts))} only once. Remove the duplicate from advanced.")
     try:
         json.dumps(result, allow_nan=False)
     except (TypeError, ValueError, RecursionError):
         raise ValueError("Generation parameters must contain finite JSON values.") from None
     return result
+
+
+def generation_route(provider, params):
+    """Resolve incompatible endpoint requirements before releasing or loading models."""
+    reasoning = params.get("reasoning", "default")
+    if provider == "anthropic" and "thinking_budget" in params:
+        budget = params["thinking_budget"]
+        if reasoning not in ("default", "on"):
+            raise ValueError("For a manual thinking budget choose default or on, or clear the budget to use effort.")
+        if budget < 1024 or budget >= params.get("max_tokens", params.get("max_output_tokens", 4096)):
+            raise ValueError("Anthropic thinking_budget must be at least 1024 and smaller than max_tokens (default 4096).")
+    if provider != "lmstudio":
+        return provider
+    advanced = params.get("advanced", {})
+    fields = params.keys() | advanced.keys()
+    compatible = fields & {"json_schema", "response_format", "stop", "seed", "presence_penalty", "frequency_penalty", "logit_bias"}
+    native = fields & {"min_p", "context_length"}
+    if reasoning != "default" or "reasoning" in advanced:
+        native.add("reasoning")
+    if compatible and native:
+        raise ValueError(f"LM Studio cannot combine {', '.join(sorted(native))} with {', '.join(sorted(compatible))}. "
+                         "Clear one group of settings. Use seed -1 (fixed) for native reasoning.")
+    if compatible:
+        return "openai_compatible"
+    if "max_tokens" in advanced:
+        raise ValueError("Move max_tokens from advanced to Max output tokens for LM Studio native chat.")
+    if params.get("temperature", 0) > 1:
+        raise ValueError("LM Studio native temperature must be between 0 and 1.")
+    return "lmstudio"
 
 
 class Provider:
@@ -231,11 +284,6 @@ class Provider:
         self.transport = transport
         self._models: dict[str, ModelInfo] = {}
         self.last_model_id: str | None = None
-
-    @property
-    def supports_lifecycle(self) -> bool:
-        """Whether the protocol exposes explicit model residency controls."""
-        return self.provider in {"lmstudio", "ollama"}
 
     def _headers(self) -> dict[str, str]:
         if self.provider in {"openai", "anthropic"} and not self.config.api_key_env:
@@ -283,6 +331,9 @@ class Provider:
         uncertain = method == "POST" and (status == 408 or status >= 500)
         if uncertain:
             advice += " Server completion is unknown; the request was not replayed."
+        param = error.get("param") if isinstance(error, dict) else None
+        if status in (400, 422) and isinstance(param, str) and param in COMMON_FIELDS | {"response_format", "reasoning_effort"}:
+            advice = f"Check the {param} setting. " + advice
         return ProviderError(f"{self.provider} HTTP {status}: {advice}", status, uncertain)
 
     async def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
@@ -407,6 +458,7 @@ class Provider:
                        images: list[str], parameters: dict | None = None) -> Generation:
         """Make one generation request; cancellation closes the HTTP connection."""
         params = parse_parameters(parameters)
+        wire_provider = generation_route(self.provider, params)
         notices = []
         info = self._models.get(self.config.model)
         if info is None and self.provider in {"lmstudio", "anthropic", "ollama"}:
@@ -418,6 +470,29 @@ class Provider:
                 notices.append("Model metadata is unavailable; provider defaults remain in effect for unspecified controls.")
         if info and info.vision is False and images:
             raise ProviderError("The selected model does not support images. Select a vision model or remove the image input.")
+        path, body = self._build_request(wire_provider, model_id, prompt, system_prompt, images, params, info, notices)
+        if self.provider == "lmstudio" and wire_provider == "openai_compatible":
+            # Chat Completions does not return the native ID needed for exact cleanup.
+            if not self.last_model_id or model_id != self.last_model_id:
+                model_id = await self.load()
+                body["model"] = model_id
+        if self.provider == "ollama":
+            # Unlike LM Studio, Ollama's selected model ID is already the exact
+            # unload target, including when a completed generation returns an error.
+            self.last_model_id = model_id
+        data = await self._request("POST", path, body)
+        # Even an empty/refused answer can have loaded a model that needs cleanup.
+        if self.provider == "lmstudio":
+            returned_instance = data.get("model_instance_id")
+            if isinstance(returned_instance, str) and returned_instance:
+                self.last_model_id = returned_instance
+        else:
+            self.last_model_id = model_id
+        if data.get("error"):
+            raise self._error(400, data)
+        return self._read_response(wire_provider, data, notices, params)
+
+    def _build_request(self, wire_provider, model_id, prompt, system_prompt, images, params, info, notices):
         raw_caps = info.metadata.get("capabilities") if info else None
         caps = _mapping(raw_caps)
         reasoning = params.get("reasoning", "default")
@@ -425,23 +500,10 @@ class Provider:
             reasoning = "on"
         advanced = dict(params.get("advanced", {}))
         tokens = params.get("max_tokens", params.get("max_output_tokens"))
-        sampling = {key: params[key] for key in ("temperature", "top_p", "top_k", "seed") if key in params}
+        sampling = {key: params[key] for key in SAMPLING if key in params}
         schema = params.get("json_schema")
-        thinking = ""
-        wire_provider = self.provider
         if "thinking_budget" in params and self.provider != "anthropic":
             notices.append("Ignored thinking_budget: this control is specific to Anthropic; use reasoning or provider-specific advanced settings.")
-        compatible_controls = {"seed", "response_format", "stop"}.intersection(advanced)
-        if self.provider == "lmstudio" and (schema is not None or "seed" in sampling
-                                             or "stop" in params or compatible_controls):
-            wire_provider = "openai_compatible"
-            # Chat Completions does not report the native instance ID. Acquire it
-            # first so load configuration and exact unload remain available.
-            if not self.last_model_id or model_id != self.last_model_id:
-                model_id = await self.load()
-            if reasoning != "default":
-                notices.append("LM Studio Chat Completions does not document reasoning controls; the model default is used.")
-                reasoning = "default"
 
         def omit(keys, reason):
             removed = [key for key in keys if key in sampling or key in advanced]
@@ -457,7 +519,7 @@ class Provider:
             if reasoning in {"off", "none"} and re.match(r"^(o[134](?:-|$)|gpt-6-astra|gpt-6\.1-sol)", self.config.model):
                 notices.append("This model requires reasoning; using its default effort.")
                 reasoning = "default"
-            omit(("top_k", "seed"), "the OpenAI Responses API does not support these controls")
+            omit(("top_k", "seed", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty"), "the OpenAI Responses API does not support these controls")
             if re.match(r"^(o[134](?:-|$)|gpt-[56](?:[.-]|$))", self.config.model) and reasoning not in {"none", "off"}:
                 omit(("temperature", "top_p"), "reasoning models use their own sampling defaults")
             content = [{"type": "input_text", "text": prompt}] if prompt else []
@@ -475,7 +537,7 @@ class Provider:
                 notices.append("Ignored stop: OpenAI Responses does not expose stop sequences.")
             path = "/responses"
         elif wire_provider == "anthropic":
-            omit(("temperature", "top_p", "top_k", "seed"), f"Anthropic API {ANTHROPIC_VERSION} does not support sampling controls")
+            omit(SAMPLING, f"Anthropic API {ANTHROPIC_VERSION} does not support sampling controls")
             content = [{"type": "text", "text": prompt}] if prompt else []
             for image in images:
                 header, data = image.split(",", 1)
@@ -489,8 +551,6 @@ class Provider:
                     body["thinking"] = {"type": "disabled"}
                 elif params.get("thinking_budget"):
                     budget = params["thinking_budget"]
-                    if budget >= body["max_tokens"]:
-                        raise ValueError("thinking_budget must be smaller than max_tokens.")
                     body["thinking"] = {"type": "enabled", "budget_tokens": budget}
                 else:
                     body["thinking"] = {"type": "adaptive"}
@@ -511,8 +571,6 @@ class Provider:
                 body["stop_sequences"] = [params["stop"]] if isinstance(params["stop"], str) else params["stop"]
             path = "/messages"
         elif wire_provider == "lmstudio":
-            if "temperature" in sampling and sampling["temperature"] > 1:
-                raise ValueError("LM Studio native temperature must be between 0 and 1.")
             content = [{"type": "text", "content": prompt}] if prompt else []
             content += [{"type": "image", "data_url": image} for image in images]
             body = {"model": model_id, "input": content, "store": False, **sampling}
@@ -525,7 +583,9 @@ class Provider:
                 allowed = _mapping(caps.get("reasoning")).get("allowed_options")
                 allowed = allowed if isinstance(allowed, list) else ["off", "on", "low", "medium", "high"]
                 if (isinstance(raw_caps, dict) and "reasoning" not in raw_caps) or selected not in allowed:
-                    notices.append(f"Ignored reasoning {reasoning}: it is not supported by this LM Studio model.")
+                    choices = ", ".join(item for item in allowed if isinstance(item, str)) if "reasoning" in caps else ""
+                    raise ValueError(f"Unsupported LM Studio reasoning '{reasoning}'. Choose default"
+                                     + (f" or one of: {choices}." if choices else ". This model exposes no reasoning control."))
                 else:
                     body["reasoning"] = selected
             path = "/api/v1/chat"
@@ -574,20 +634,10 @@ class Provider:
                 body[key] = {**body[key], **value}
             else:
                 body[key] = value
-        if self.provider == "ollama":
-            # Unlike LM Studio, Ollama's selected model ID is already the exact
-            # unload target, including when a completed generation returns an error.
-            self.last_model_id = model_id
-        data = await self._request("POST", path, body)
-        # Even an empty/refused answer can have loaded a model that needs cleanup.
-        if self.provider == "lmstudio":
-            returned_instance = data.get("model_instance_id")
-            if isinstance(returned_instance, str) and returned_instance:
-                self.last_model_id = returned_instance
-        else:
-            self.last_model_id = model_id
-        if data.get("error"):
-            raise self._error(400, data)
+        return path, body
+
+    def _read_response(self, wire_provider, data, notices, params):
+        thinking = ""
         if wire_provider == "openai":
             if data.get("status") in ("failed", "cancelled", "queued", "in_progress"):
                 raise ProviderError(f"OpenAI response did not complete ({data['status']}); the request was not replayed.",
@@ -613,6 +663,13 @@ class Provider:
         elif wire_provider == "lmstudio":
             text = _text_blocks(data.get("output"), "message", "content")
             thinking = _text_blocks(data.get("output"), "reasoning", "content")
+            stats = _mapping(data.get("stats"))
+            limit = params.get("max_tokens", params.get("max_output_tokens"))
+            if limit and stats.get("total_output_tokens") == limit:
+                if not text.strip():
+                    raise ProviderError(f"LM Studio reached max_tokens ({limit}) before answering. "
+                                        "Increase the limit or set reasoning to off if supported.")
+                notices.append("LM Studio reached the output token limit. The answer may be truncated.")
         else:
             if wire_provider == "ollama":
                 if data.get("done") is False:
@@ -653,7 +710,14 @@ class Provider:
             if text.lstrip().startswith("<think>"):
                 raise ProviderError(f"{self.provider} returned unfinished thinking without final text. Increase max_tokens or lower the thinking budget.")
         if not isinstance(text, str) or not text.strip():
+            if thinking:
+                raise ProviderError(f"{self.provider} returned reasoning without a final answer. Increase max_tokens or reduce reasoning.")
             raise ProviderError(f"{self.provider} returned no final text. Check the model, token limit, and any refusal in the server logs.")
+        if "json_schema" in params:
+            try:
+                parse_json(text)
+            except ValueError:
+                raise ProviderError("Invalid structured output. Check model support for JSON Schema and increase max_tokens if truncated.") from None
         usage = data.get("usage") or data.get("stats") or {}
         if wire_provider == "ollama":
             usage = {key: data[key] for key in ("prompt_eval_count", "prompt_eval_cached_count", "eval_count",

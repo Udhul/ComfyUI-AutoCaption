@@ -93,7 +93,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         )
         provider = Provider(ModelConfig("anthropic", model="claude-current"), transport)
         result = await provider.generate("claude-current", "Describe", "Be brief", [IMAGE], {
-            "temperature": .5, "top_p": .9, "top_k": 3, "seed": 2, "reasoning": "max", "advanced": {"temperature": 1},
+            "temperature": .5, "top_p": .9, "top_k": 3, "seed": 2, "reasoning": "max",
         })
         request = transport.calls[-1][2]
         self.assertEqual(request["headers"]["anthropic-version"], "2026-10-21")
@@ -120,7 +120,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         provider = Provider(ModelConfig("anthropic", model="claude"), transport)
         with self.assertRaisesRegex(ValueError, "smaller than"):
             await provider.generate("claude", "Hi", "", [], {"thinking_budget": 1024, "max_tokens": 1024})
-        self.assertEqual(len(transport.calls), 1)
+        self.assertFalse(transport.calls)
 
     async def test_lmstudio_discovery_reuses_matching_instance(self):
         models = {"models": [
@@ -143,16 +143,34 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         )
         provider = Provider(ModelConfig("lmstudio", model="vlm", lifecycle="managed"), transport)
         instance = await provider.load()
-        result = await provider.generate(instance, "Describe", "System", [IMAGE], {"top_k": 30, "reasoning": "high"})
+        with self.assertRaisesRegex(ValueError, "on, off"):
+            await provider.generate(instance, "Describe", "", [], {"reasoning": "high"})
+        result = await provider.generate(instance, "Describe", "System", [IMAGE], {
+            "reasoning": "none", "max_tokens": 64, "min_p": 0.1, "repeat_penalty": 1.2, "thinking_budget": 128,
+        })
         await provider.unload(result.model_id)
         body = transport.calls[2][2]["json"]
         self.assertEqual(body["input"][1], {"type": "image", "data_url": IMAGE})
         self.assertEqual(body["system_prompt"], "System")
-        self.assertNotIn("reasoning", body)
-        self.assertNotIn("seed", body)
+        self.assertEqual(body["reasoning"], "off")
+        self.assertEqual(body["max_output_tokens"], 64)
+        self.assertEqual((body["min_p"], body["repeat_penalty"]), (0.1, 1.2))
+        self.assertNotIn("thinking_budget", body)
         self.assertEqual(transport.calls[3][2]["json"], {"instance_id": "instance-42"})
         self.assertEqual(result.text, "caption")
         self.assertEqual(len(result.warnings), 1)
+
+    async def test_token_exhaustion_and_broken_json_do_not_become_captions(self):
+        transport = Transport({"output": [{"type": "reasoning", "content": "private"}],
+                               "stats": {"total_output_tokens": 64, "reasoning_output_tokens": 64}})
+        provider = Provider(ModelConfig("lmstudio", model="fixture"), transport)
+        provider._models["fixture"] = ModelInfo("fixture")
+        with self.assertRaisesRegex(ProviderError, "max_tokens .*64"):
+            await provider.generate("fixture", "Hi", "", [], {"max_tokens": 64})
+        truncated = Transport({"choices": [{"message": {"content": '{"caption":'}}]})
+        with self.assertRaisesRegex(ProviderError, "structured output"):
+            await Provider(ModelConfig("openai_compatible"), truncated).generate(
+                "fixture", "Hi", "", [], {"json_schema": {"type": "object"}})
 
     async def test_lmstudio_schema_and_seed_keep_native_lifecycle_and_token(self):
         transport = Transport(
@@ -188,12 +206,14 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         provider = Provider(ModelConfig("lmstudio", model="vlm", lifecycle="managed"), transport)
         provider._models["vlm"] = ModelInfo("vlm")
         provider.last_model_id = "already-loaded"
-        result = await provider.generate("already-loaded", "Hi", "", [], {"seed": 0, "reasoning": "high"})
+        with self.assertRaisesRegex(ValueError, "reasoning.*seed"):
+            await provider.generate("already-loaded", "Hi", "", [], {"seed": 0, "reasoning": "off"})
+        result = await provider.generate("already-loaded", "Hi", "", [], {"seed": 0, "max_tokens": 128, "presence_penalty": -1})
         self.assertEqual(len(transport.calls), 1)
         self.assertEqual(transport.calls[0][2]["json"]["model"], "already-loaded")
-        self.assertNotIn("reasoning_effort", transport.calls[0][2]["json"])
+        body = transport.calls[0][2]["json"]
+        self.assertEqual((body["seed"], body["max_tokens"], body["presence_penalty"]), (0, 128, -1))
         self.assertEqual(result.model_id, "already-loaded")
-        self.assertTrue(result.warnings)
 
     async def test_lmstudio_hybrid_failure_preserves_acquired_instance(self):
         transport = Transport(
@@ -407,6 +427,8 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
     def test_parameter_validation_and_reserved_fields(self):
         for value in ("[1]", '{"temperature":NaN}', {"top_p": 2}, {"top_k": 1.5},
                       {"advanced": {"model": "other"}}, {"advanced": {"stream": True}},
+                      {"max_tokens": 64, "advanced": {"max_output_tokens": 2}},
+                      {"temperature": 0.1, "advanced": {"options": {"temperature": 1}}},
                       {"advanced": {"tools": []}}, {"unknown": 1}, {"max_tokens": 3, "max_output_tokens": 4}):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse_parameters(value)

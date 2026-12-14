@@ -10,7 +10,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 
 from ..core.images import image_data_url, image_items, image_batches
 from ..core.model import ModelHandle, model_session
-from ..core.providers import ProviderError, parse_parameters
+from ..core.providers import ProviderError, generation_route, parse_parameters
 from .model import MODEL
 
 logger = logging.getLogger(__name__)
@@ -121,12 +121,18 @@ class Inference(io.ComfyNode):
         groups = [repeat_last(groups, index) for index in range(count)]
         parameter_sets = []
         for index in range(count):
-            params = parse_parameters(repeat_last(controls["parameters"], index, ""))
-            for key in ("temperature", "seed"):
-                value = repeat_last(controls[key], index, -1)
-                if value != -1:
-                    params[key] = value
-            parameter_sets.append(parse_parameters(params))
+            overrides = {key: repeat_last(controls[key], index) for key in ("temperature", "seed")}
+            params = parse_parameters(repeat_last(controls["parameters"], index),
+                                      **{key: value for key, value in overrides.items() if value != -1})
+            template = repeat_last(controls["prompt_template"], index)
+            if template == "{prompt}":
+                template = params.pop("prompt_template", template)
+            elif "prompt_template" in params:
+                raise ValueError("Set the prompt template on either Generate or Generation Settings.")
+            text, group = groups[index]
+            groups[index] = (template.replace("{prompt}", text), group)
+            generation_route(handle.config.provider, params)
+            parameter_sets.append(params)
         mode = scalar(on_error, "stop")
         if mode not in {"stop", "continue"}:
             raise ValueError("on_error must be stop or continue.")
@@ -143,11 +149,9 @@ class Inference(io.ComfyNode):
         previous_images, encoded = None, []
         try:
             async with model_session(handle, release, unload) as session:
-                for index, (text, images) in enumerate(groups):
+                for index, (rendered, images) in enumerate(groups):
                     model_management.throw_exception_if_processing_interrupted()
                     try:
-                        template = repeat_last(controls["prompt_template"], index, "{prompt}")
-                        rendered = template.replace("{prompt}", text)
                         if inference_mode == "per_batch" and image is not None and not images:
                             raise ValueError("An image reference group is empty; remove it or supply images for this item.")
                         if not rendered.strip() and not images:
