@@ -27,44 +27,26 @@ many generators with different prompts, settings, and image inputs.
 | `per_batch` | Each IMAGE tensor stays one reference group. A list of two tensors containing two and three images produces two requests. |
 | `grouped` | Joins all prompts with blank lines and sends all images in one request. |
 
-Prompts, image items/groups, temperature, seed, system prompts, templates, and
-settings JSON repeat their last value when another list is longer. One prompt
-plus three settings therefore produces three variations. `fallback_text` follows
-the resulting items but never creates extra requests. Grouped mode accepts one
-value for each control. Model connection, mode, error policy, and memory toggles
-must be single values per node.
+Prompts, image items or groups, seeds, system prompts and settings repeat
+their last value to match the longest input. One prompt plus three settings
+produces three variations. `fallback_text` never creates extra requests.
+Grouped mode accepts one value per control. Each Generate uses one connection,
+batch mode and error policy. Consecutive variations reuse the prepared images.
 
-Consecutive variations of the same image group reuse its PNG preparation within
-that execution. Only one prepared group is retained; there is no persistent image cache.
+Omit the image for text-only requests. An empty execution list quietly skips
+downstream work. An empty group among populated groups is an item error.
 
-An absent image input is text-only. A connected empty image/prompt/control list
-quietly skips downstream work with ComfyUI's native execution blocker, without
-contacting a provider or invoking a text encoder. An empty group among nonempty
-reference groups is an item error; continue mode preserves its position. Known
-text-only models reject image inputs instead of silently ignoring them.
+Generation Settings accepts a template that replaces only `{prompt}`. JSON braces
+stay intact. For multiple named inputs, use native **Format Text** with `{a}`,
+`{b}` and doubled literal braces. See [generation controls](providers.md#generation-parameters).
 
-`system_prompt` is separate from the user prompt. `prompt_template` substitutes
-only the literal `{prompt}`; other braces, including JSON examples, remain intact.
-For reusable prompt construction, use native **Format Text** (`StringFormat`) or
-Text Adder. Format Text uses named inputs such as `{a}`; escape literal JSON braces
-as `{{` and `}}` there. Generate's template has only the `{prompt}` substitution.
-Generation Settings is optional; [provider controls](providers.md) documents its
-JSON contract. Generate's explicit temperature/seed override matching JSON fields.
-Only `-1` selects the default sampling value. Invalid controls and ambiguous JSON
-fail before provider or memory operations; they are not silently treated as defaults.
+The three STRING lists stay aligned. Use `result` for final text, `thinking` for
+separate reasoning and `status` for JSON with `ok`, `index`, warnings, usage or
+error details. Continue mode skips remaining items if completion is uncertain.
 
-The three outputs are aligned STRING lists: final result, separate thinking
-when returned by the provider, and JSON status. Status contains `ok`, `index`,
-warnings and usage on success, or an error on failure. Continue mode preserves
-positions; when a timed-out request may still be running, the remaining batch is
-marked skipped rather than issuing more requests.
-
-Use Unload Model after a generated text dependency for an explicit release
-boundary. Its text output lets downstream work depend on completion of cleanup.
-Do not place an unload branch beside a generation branch unless graph links
-establish the desired order. Multiple loaded instances of the same model are
-ambiguous for manual unloading: select an exact instance ID or use the generator's
-`unload_after_execution`, which knows the instance it used.
+To order cleanup before downstream work, route the final text through **Unload
+Model**. A parallel branch can run too early. If several instances match, use an
+exact instance ID or enable **unload LLM after batch** on the connection.
 
 ## Prompt refinement and image generation
 

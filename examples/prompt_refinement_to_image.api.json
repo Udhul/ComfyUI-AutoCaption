@@ -34,7 +34,10 @@
       ],
       "seed": -1,
       "system_prompt": "Return only the requested prompt text; no preface or analysis.",
-      "parameters": "{\"prompt_template\": \"Expand this image idea into a concrete visual prompt while preserving its intent: {prompt}\"}"
+      "parameters": [
+        "draft_settings",
+        0
+      ]
     }
   },
   "critique_prompt": {
@@ -245,6 +248,12 @@
       "max_tokens": 1024,
       "output": "json_schema",
       "output.schema": "{\"type\": \"object\", \"properties\": {\"positive\": {\"type\": \"string\"}, \"negative\": {\"type\": \"string\"}}, \"required\": [\"positive\", \"negative\"], \"additionalProperties\": false}"
+    }
+  },
+  "draft_settings": {
+    "class_type": "AutoCaptionSettings",
+    "inputs": {
+      "prompt_template": "Expand this image idea into a concrete visual prompt while preserving its intent: {prompt}"
     }
   }
 }

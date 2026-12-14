@@ -23,18 +23,20 @@ See [development](docs/development.md) for the parent framework and tests.
 
 ## Use
 
-1. Add **Model Connection**, choose a provider, and set its base URL if needed.
-   Click **Refresh models**, or enter a model ID in `model_override`.
-2. Hosted credentials belong in the ComfyUI server environment. `api_key_env`
-   takes a variable **name**, never a secret. See [provider setup](docs/providers.md#credentials).
-3. Connect to **Generate / Caption**. Set a prompt, optionally connect images,
-   and optionally connect **Generation Settings** to `parameters`.
-4. Connect `result` to **Show Text**, a dataset saver, or any STRING consumer.
-   `thinking` is separate; `status` contains per-item JSON diagnostics and usage.
+1. Choose a provider in **Model Connection**. For LM Studio on this computer,
+   leave the server URL blank. Click **Refresh models** or use **Advanced → manual model ID**.
+2. Connect **Generate / Caption**, enter a prompt and optionally connect an image.
+   Leave seed fixed at `-1` for server defaults. Change the seed or prompt for a new job.
+3. Drag `parameters` onto empty canvas for **Generation Settings**. This optional
+   node holds temperature, reasoning, output format and [other controls](docs/providers.md).
+4. Connect `result` to **Show Text**, a dataset saver or a STRING consumer.
+   `thinking` and per-item JSON `status` are separate outputs.
 
-Provider defaults are used unless a control is set. A setting unsupported by a
-known provider is omitted with a status note; provider-specific advanced JSON
-remains explicit. See the [API and parameter matrix](docs/providers.md).
+**Check the destination badge before queuing a workflow.** External requests
+require an explicit server URL and **Allow external requests**. A red **ONLINE**
+badge warns that the server can receive prompts and images. ComfyUI `--offline`
+blocks external access even if a workflow enables it. See [network policy and
+credentials](docs/providers.md#network-policy).
 
 | Nodes | Purpose |
 | --- | --- |
@@ -55,10 +57,10 @@ native encoders through ComfyUI-GGUF; see [encoder compatibility](docs/encoders.
 
 ## Memory and failures
 
-`release_comfy_models` frees local ComfyUI models before generation.
-`unload_after_execution` releases the selected LM Studio/Ollama instance after
-the whole batch. Both are **off by default**. Set `lifecycle=managed` when load
-configuration must be applied. Hosted APIs have no model unload operation.
+On a shared GPU, set **before generation → offload ComfyUI models** and
+**unload LLM after batch** on Model Connection. Both are opt-in. To keep the
+LLM loaded across several stages, leave automatic unloading off and pass the
+last result through **Unload Model**. See [memory options](docs/providers.md#residency-and-failures).
 
 `on_error=stop` surfaces an actionable error. `continue` preserves batch
 alignment with `fallback_text` and an explicit failed status. Use the

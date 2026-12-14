@@ -31,38 +31,14 @@ and [connection cleanup](https://github.com/aio-libs/aiohttp/security/advisories
 and Requests' [credential handling](https://github.com/psf/requests/security/advisories/GHSA-9hjg-9r4m-mvj7).
 These dependencies support the package's Python 3.10 minimum.
 
-## Cloud startup
-
-Use `/workspace/ComfyUI-AutoCaption/scripts/setup-dev.sh` as the environment's
-setup command. The existing `/workspace/runtime/install.sh` delegates to it, so
-the current hook uses the versioned setup on subsequent runs. This repository
-cannot change a managed cloud service's saved configuration through Python or
-shell commands; if a new environment does not use that hook, configure the setup
-command in its environment settings.
-
 ## Verification
 
-`test.sh` runs pytest against the **real ComfyUI API**, Ruff, JavaScript tests,
-and an isolated CPU ComfyUI server. The HTTP smoke workflow proves registration,
-validation, individual/reference-group batching, per-item controls, discovery,
-caption/refinement/JSON-extraction chains, and repeated LM Studio load/generate/unload
-with the same cached model connection. It also checks empty branches, mixed image
-sizes, and source-file cache invalidation. All model responses come from loopback
-fixtures. No hosted account or inference is needed.
-
-Provider tests cover documented payload/response shapes, capability omissions,
-authentication, error sanitization, timeout/no-replay behavior, and exact instance
-selection. Other tests cover dataset containment/alignment, image formats,
-legacy behavior, parser geometry, cache semantics, cancellation, and cleanup.
-Setup tests use a local Git upstream to check pinned revisions, repeat runs, and
-preservation of existing framework edits without installing dependencies.
-Real ComfyUI scheduling and native CLIP/Qwen edit nodes are exercised with
-argument-recording CLIP/VAE fixtures. Example graphs are schema-validated using
-a fixture file catalog. Tiny generated safetensors verify shard handling and
-native encoder dispatch. The optional [GGUF check](encoders.md#verification-and-references)
-uses the real external plugin and synthetic quantized data. These checks establish
-file formats and graph boundaries without model inference. Generated artifacts
-and logs belong in ignored `work/`.
+`test.sh` runs pytest with real ComfyUI, Ruff, JavaScript checks and an isolated
+offline CPU server. Loopback fixtures exercise discovery, queue execution,
+list scheduling, empty branches and model cleanup. Keep generated files under
+ignored `work/`. Setup tests need POSIX Bash and Git. Windows symlink tests need
+permission to create symlinks. The [GGUF check](encoders.md#verification-and-references)
+uses the external plugin with synthetic data.
 
 To launch the development UI manually: `./test-with-comfy.sh`. That starts CPU
 ComfyUI on port 8189 and does not itself queue a workflow.

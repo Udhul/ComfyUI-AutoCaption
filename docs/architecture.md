@@ -3,20 +3,16 @@
 `__init__.py` registers one V3 `ComfyExtension`. `nodes/` owns schemas, ComfyUI
 list semantics, progress, and workflow outputs. `core/providers.py` owns REST
 serialization, model metadata, parameter compatibility, and HTTP errors.
-`core/model.py` owns execution-scoped resource ordering; `core/images.py` owns
-provider image encoding. `core/encoders.py` reads existing sharded checkpoints
-through native ComfyUI encoders. `core/json_utils.py` supplies strict JSON parsing
-for configuration and structured outputs. Discovery has a small server route and an explicit
-frontend refresh action because endpoints differ per node.
+`core/http.py` enforces the [network policy](providers.md#network-policy) before
+transport. `core/model.py` owns execution-scoped resource ordering, `core/images.py`
+encodes provider input and `core/encoders.py` loads sharded native encoders.
+`core/json_utils.py` supplies strict JSON parsing.
 
 ## Reuse boundaries
 
-A Model Connection returns configuration, not a loaded Python model or socket.
-It can feed any number of Generate nodes, each with its own prompt, optional
-images, system prompt, template, and parameters. Generation Settings emits
-ordinary JSON STRING, so text nodes and externally authored settings work too.
-There are no separate provider/credentials/prompt/request nodes required for the
-basic workflow, and no unused model registry or reference-counting layer.
+Model Connection caches configuration and memory policy. Each Generate supplies
+its own prompt, optional images, system prompt, seed and settings. Generation
+Settings emits an ordinary JSON STRING so text nodes can supply it too.
 
 Dataset nodes use standard IMAGE/STRING lists. Draw Annotations accepts plain
 text directly and produces standard IMAGE/MASK/STRING values. The old parser's
@@ -67,12 +63,9 @@ lifecycle operations. The lock covers a whole batch and is discarded when idle.
 It cannot coordinate other applications or different URLs that resolve to the
 same external server; use one endpoint spelling throughout a workflow.
 
-Memory policy is explicit. Server allocations cannot be accurately accounted
-for by ComfyUI's in-process tensor model manager. The package does not pretend
-that an HTTP model is a ComfyUI `ModelPatcher`, guess model sizes, or claim
-automatic VRAM swapping across processes. Optional local release calls the
-real ComfyUI memory helpers; optional server unload targets the selected
-instance. See [provider residency and failures](providers.md#residency-and-failures).
+ComfyUI manages its own tensors. Model Connection can request local release
+and independently unload the selected server instance. See [provider residency
+and failures](providers.md#residency-and-failures).
 
 ## Scope
 

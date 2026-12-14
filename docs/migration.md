@@ -1,20 +1,15 @@
 # Existing workflows
 
-Existing functional node IDs and socket/widget order are retained. LM Studio
-Captioner, the two fixed-size batch creators, and the split annotation parser /
-renderer are now under `autocaption/legacy`; existing workflow links still load.
-The old Inference node was a placeholder. Its ID and original first output remain,
-but it now consumes the working Model Connection and returns real provider text.
+Existing IDs, widget order and links remain usable. RC4's `AutoCaptionInference`
+and `AutoCaptionGenerationSettings` now appear under `autocaption/legacy`.
+External connections, including legacy ones, require [explicit opt-in](providers.md#network-policy).
 
-For new workflows:
-
-- Replace LM Studio Captioner with **Model Connection → Generate / Caption**.
-  Transfer the model ID, host/port as a base URL, prompt, temperature/seed, and
-  batch mode. Set each memory toggle deliberately: modern defaults are off.
-- The legacy node uses the v0 REST generation API and optional LM Studio SDK for
-  lifecycle operations. It retains its configured host/port, reasoning cleanup,
-  repeat-last pairing, and grouped requests. Its explicit refresh button uses
-  v0 model discovery. Modern LM Studio uses native REST v1 instead of the SDK.
+- To upgrade, use **Model Connection → Generate / Caption** (`AutoCaptionGenerate`).
+  Keep prompt, seed and batch mode on Generate. Set memory options on the
+  connection. Move temperature and the prompt template to **Generation Settings**
+  (`AutoCaptionSettings`). Both generations of settings output JSON text.
+- For LM Studio Captioner, transfer the host and port as a server URL. The old
+  node keeps its v0 REST API and optional SDK. New workflows use REST v1.
 - Use **Batch Creator (Expanding)** in place of fixed 2/10-input variants. Negative
   image selection now returns a one-image batch, including index `-1`.
   Select List/Batch Item also honors a linked index list; previous versions used
