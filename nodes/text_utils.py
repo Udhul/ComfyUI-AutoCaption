@@ -30,19 +30,17 @@ def _broadcast_text_inputs(*values):
 
 
 class TextAdder(io.ComfyNode):
-    """Unified text manipulation node with prefix/postfix only"""
-
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="AutoCaptionTextAdder",
             display_name="Text Adder",
             category="autocaption/text & utils",
-            description="Adds prefix and postfix text. Batched inputs pair by index and repeat their final item when shorter.",
+            description="Joins prefix, text and suffix exactly as entered, including line breaks. Batched inputs pair by index and repeat their final item when shorter.",
             inputs=[
-                io.String.Input("text"),
-                io.String.Input("prefix", multiline=True, default=""),
-                io.String.Input("postfix", multiline=True, default=""),
+                io.String.Input("prefix", multiline=True, default="", placeholder="Prefix"),
+                io.String.Input("text", multiline=True, default="", placeholder="Text"),
+                io.String.Input("postfix", display_name="suffix", multiline=True, default="", placeholder="Suffix"),
             ],
             outputs=[
                 io.String.Output("result", is_output_list=True),

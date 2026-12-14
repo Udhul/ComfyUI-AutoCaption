@@ -148,7 +148,7 @@ function connectSuggestion(type, node, slot, event, upstream) {
         added.pos = [event.canvasX - (upstream ? added.size[0] : 0), event.canvasY - 14];
         graph.add(added);
         if (upstream) added.connect(0, node, node.findInputSlot(slot.name));
-        else node.connect(node.findOutputSlot(slot.name), added, 0);
+        else node.connect(node.findOutputSlot(slot.name), added, type === "AutoCaptionTextAdder" ? added.findInputSlot("text") : 0);
     } finally {
         graph.afterChange();
     }
@@ -191,7 +191,10 @@ function restoreControls(node) {
         if (Array.isArray(values) && !data.widgets_values_named) {
             // Positional saves can contain a dynamic child and the original min P order.
             const names = node.widgets.filter(w => w.serialize !== false && !w.name.includes(".")).map(w => w.name);
-            if (node.comfyClass === "AutoCaptionSettings") {
+            if (node.comfyClass === "AutoCaptionTextAdder") {
+                // Older workflows saved text before prefix.
+                if (data.inputs?.[0]?.name !== "prefix") names.splice(0, 2, "text", "prefix");
+            } else if (node.comfyClass === "AutoCaptionSettings") {
                 if (["text", "json_schema"].includes(values[5])) {
                     names.splice(names.indexOf("min_p"), 1);
                     names.splice(names.indexOf("output") + 1, 0, "min_p");
@@ -240,7 +243,7 @@ app.registerExtension({
             node.widgets.splice(node.widgets.indexOf(widget(node, "top_p")) + 1, 0, minP);
             restoreControls(node);
         }
-        if (node.comfyClass === "AutoCaptionModelLoader") restoreControls(node);
+        if (["AutoCaptionModelLoader", "AutoCaptionTextAdder"].includes(node.comfyClass)) restoreControls(node);
         if (generationNodes.has(node.comfyClass)) compactControls(node);
         if (!["AutoCaptionGenerate", "AutoCaptionInference", "AutoCaptionUnloadModel"].includes(node.comfyClass)) return;
         if (typeof LGraphBadge !== "function" || !node.badges) return;
