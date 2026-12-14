@@ -15,8 +15,9 @@ can itself forward requests.
 
 Online access requires an explicit URL and **Allow external requests**. That
 switch is saved in the workflow. Linked inputs can change at execution, so
-the badge warns when online access is possible. Click **Refresh models** to update
-the picker. Generation may query capabilities and residency for the selected model.
+the badge warns when online access is possible. New connections and server
+edits refresh loopback model lists automatically for local adapters. LAN and
+external servers require **Refresh models**. Saved IDs survive failed refreshes.
 
 ComfyUI `--offline` or `--disable-api-nodes` blocks external discovery, generation
 and model management before DNS, even with the switch on. `--disable-partner-nodes`
@@ -74,8 +75,9 @@ only `off/on` cannot accept effort levels like `low`.
 | Native chat | Explicit reasoning, min P or context length in provider JSON | `max_output_tokens` |
 | Chat Completions | Seed, schema, stop, presence or frequency penalty | `max_tokens` |
 
-Mixing the two groups fails before generation. For native reasoning, leave
-seed fixed at `-1`. Both routes support repeat penalty. Native temperature is
+Chat Completions takes priority when both groups are requested. AutoCaption
+skips incompatible reasoning and min P overrides. For native reasoning, keep
+seed fixed at `-1` and clear the other Chat Completions options. Native temperature is
 0–1. Allow room in the token limit for reasoning and the final answer.
 Chat Completions acquires an exact native instance before generation so
 automatic unloading can target it.
@@ -89,25 +91,32 @@ automatic unloading can target it.
 | Ollama | `think` and `format` | Per-request `options` including seed and stop. |
 | OpenAI-compatible | `reasoning_effort` and `response_format` | Server-dependent. |
 
-Manual **thinking budget** is specific to Anthropic. Use reasoning `default`
-or `on` with at least 1,024 tokens and less than `max_tokens` (default 4,096).
-Other providers omit the budget with a status note. Inspect `status` for
-unsupported controls. Separate reasoning and complete leading `<think>` blocks
-go to `thinking`.
+Use **reasoning** across providers. The optional **thinking budget** maps to
+manual thinking on supported Anthropic models. Choose `default` or `on` with at
+least 1,024 tokens and less than `max_tokens` (default 4,096). Other adapters
+lack a separate token budget.
 
 ## Residency and failures
 
-**Before generation** defaults to **keep**. **Offload ComfyUI models** asks
-ComfyUI to unload its models. **Free target VRAM** requests a total amount of
-free memory on ComfyUI's current device, best effort. ComfyUI manages reloading.
-Available RAM and the model manager determine what can stay in memory.
+**ComfyUI before LLM** defaults to **Keep models loaded**. Choose **Unload all
+ComfyUI models** to make room on a shared GPU. **Set free VRAM target** asks
+ComfyUI for a total amount of free memory on its current device. If 3 GiB is
+free and the target is 5 GiB, ComfyUI tries to release another 2 GiB. ComfyUI
+manages reloading. Available RAM determines what can stay in memory.
 
 Use `managed` to apply LM Studio or Ollama load options. LM Studio reuses
 matching instances. Ollama reapplies managed options to each request.
 **Unload LLM after batch** targets only the used instance. Server unloading
 cannot guarantee retention in RAM. Hosted APIs have no unload operation.
 
-Requests are never replayed automatically. During provider work a timeout,
+**Skip unsupported settings** defaults to on. Check `status` for omissions.
+A 400 or 422 explicitly rejecting a named sampling or reasoning setting allows
+one corrected request. Compatible servers rejecting `max_tokens` can receive
+the same limit as `max_completion_tokens`. Use `drop_unsupported: false` in
+settings JSON for strict handling. Schema, token limits and validation errors
+are never silently dropped.
+
+AutoCaption never retries uncertain work. A timeout,
 interruption, gateway error or malformed response can leave completion unknown.
 AutoCaption skips automatic unloading in that case. In continue mode, uncertain
 completion also skips remaining requests. Empty answers, refusals and unfinished

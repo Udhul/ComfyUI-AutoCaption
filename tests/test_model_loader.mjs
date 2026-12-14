@@ -7,7 +7,7 @@ let fetchResponse;
 let notice;
 globalThis.__discoveryTestApp = { extensionManager: { toast: { add(value) { notice = value; } } }, registerExtension(value) { extension = value; } };
 globalThis.__discoveryTestApi = { async fetchApi(...args) { return fetchResponse(...args); } };
-const source = (await readFile(new URL("../js/model_loader.js", import.meta.url), "utf8"))
+const source = (await readFile(new URL("../js/autocaption.js", import.meta.url), "utf8"))
     .replace('import { app } from "../../scripts/app.js";', "const app = globalThis.__discoveryTestApp;")
     .replace('import { api } from "../../scripts/api.js";', "const api = globalThis.__discoveryTestApi;");
 await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
@@ -35,7 +35,7 @@ class Loader {
 }
 await extension.beforeRegisterNodeDef(Loader, { name: "AutoCaptionModelLoader" });
 
-test("discovery is explicit and preserves the saved model", async () => {
+test("manual discovery preserves the saved model", async () => {
     let calls = 0;
     fetchResponse = async (url, options) => {
         calls++;
@@ -104,6 +104,24 @@ test("removing a node aborts discovery and preserves its existing removal hook",
     finish({ ok: true, async json() { return { models: [{ id: "late" }] }; } });
     await pending;
     assert.deepEqual(node.get("model").options.values, choices);
+});
+
+test("automatic refresh uses the final loopback settings and never follows an edit off-machine", async () => {
+    const calls = [];
+    fetchResponse = async (_, { body }) => {
+        calls.push(JSON.parse(body));
+        return Response.json({ models: [{ id: "local" }] });
+    };
+    for (const url of ["http://localhost:9000", "http://192.168.1.50", "https://models.example.invalid"]) {
+        const node = new Loader();
+        node.graph = {};
+        node.onAdded();
+        node.get("allow_external").value = true;
+        node.get("base_url").value = url;
+        node.get("base_url").callback();
+    }
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.deepEqual(calls.map(c => [c.base_url, c.allow_external]), [["http://localhost:9000", false]]);
 });
 
 test("external destinations are visible and require explicit consent before refresh", async () => {

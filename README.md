@@ -24,7 +24,8 @@ See [development](docs/development.md) for the parent framework and tests.
 ## Use
 
 1. Choose a provider in **Model Connection**. For LM Studio on this computer,
-   leave the server URL blank. Click **Refresh models** or use **Advanced → manual model ID**.
+   leave the server URL blank. Local models appear automatically. Use **Refresh
+   models** for other servers or **Advanced → manual model ID**.
 2. Connect **Generate / Caption**, enter a prompt and optionally connect an image.
    Leave seed fixed at `-1` for server defaults. Change the seed or prompt for a new job.
 3. Drag `parameters` onto empty canvas for **Generation Settings**. This optional
@@ -57,16 +58,16 @@ native encoders through ComfyUI-GGUF; see [encoder compatibility](docs/encoders.
 
 ## Memory and failures
 
-On a shared GPU, set **before generation → offload ComfyUI models** and
-**unload LLM after batch** on Model Connection. Both are opt-in. To keep the
+On a shared GPU, set **ComfyUI before LLM → Unload all ComfyUI models** and
+**Unload LLM after batch** on Model Connection. Both are opt-in. To keep the
 LLM loaded across several stages, leave automatic unloading off and pass the
 last result through **Unload Model**. See [memory options](docs/providers.md#residency-and-failures).
 
 `on_error=stop` surfaces an actionable error. `continue` preserves batch
 alignment with `fallback_text` and an explicit failed status. Use the
 [successful-row workflow](examples/dataset_successful.api.json) to exclude failed
-captions while retaining image/filename pairing. Requests are never replayed
-automatically; a disconnected server may still finish its work.
+captions while retaining image/filename pairing. Unsupported settings are skipped by default.
+Inspect `status` for warnings or turn off **Skip unsupported settings** under Advanced.
 
 ## Guides
 

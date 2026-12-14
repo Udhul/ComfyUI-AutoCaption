@@ -27,9 +27,10 @@ connection feeding several generation nodes is useful reuse.
 - Memory controls are opt-in. Do not infer shared GPUs from hostnames, evict
   unrelated server models, or invent remote RAM/VRAM guarantees. Cancellation
   must propagate; credentials, prompts, and image payloads must stay out of logs.
-- No network access from imports or node schemas. Discover models only on an
-  explicit refresh. Resolve secrets from named server environment variables,
-  never workflow widgets. Preserve saved IDs when discovery fails.
+- No network access from imports or node schemas. Only loopback adapters may
+  auto-refresh on the canvas. LAN and external discovery require a click.
+  Resolve secrets from named server environment variables, never workflow
+  widgets. Preserve saved IDs when discovery fails.
 - Keep code and docs concise. Remove dead scaffolding, stale plans, redundant
   fingerprints, and unused dependencies. Make ordinary refactors when they
   clarify the requested behavior; avoid unrelated churn and speculative knobs.

@@ -1,0 +1,404 @@
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+
+const generationNodes = new Set(["AutoCaptionModelLoader", "AutoCaptionGenerate", "AutoCaptionSettings"]);
+
+// Skip the gap between the provider-default sentinel and the first valid value.
+function samplingSteps(node) {
+    for (const widget of node.widgets) {
+        const { min, step2 } = widget.options ?? {};
+        if (widget.type !== "number" || !(min < 0 && step2 < 1)) continue;
+        const change = widget.callback;
+        widget.callback = function (value, ...args) {
+            if (value > min && value < min + 1) value = value < min + 0.5 ? min + 1 : min;
+            return change.call(this, value, ...args);
+        };
+    }
+}
+
+// Classic canvas shows advanced widgets even when the Vue node hides them.
+function compactControls(node) {
+    const controls = node.widgets.filter(w => w.advanced && w.visibility?.surfaces?.canvas === "shown");
+    if (!controls.length) return;
+    const always = app.ui.settings.getSettingValue("Comfy.Node.AlwaysShowAdvancedWidgets");
+    const toggle = !always && node.addWidget("button", "Advanced", null, () => {
+        node.showAdvanced = !node.showAdvanced;
+        update();
+        node.setSize([node.size[0], node.computeSize()[1]]);
+        node.setDirtyCanvas(true, true);
+    }, { serialize: false, surfaces: { canvas: "shown", vueNode: "never", panel: "never" } });
+    if (toggle) toggle.serialize = false;
+    for (const name of ["lifecycle", "on_error", "reasoning"]) {
+        const input = widget(node, name);
+        if (!input) continue;
+        const change = input.callback;
+        input.callback = function () {
+            const result = change?.apply(this, arguments);
+            update();
+            node.setSize([node.size[0], node.computeSize()[1]]);
+            return result;
+        };
+    }
+    function update() {
+        if (toggle) toggle.label = node.showAdvanced ? "Hide advanced" : "Show advanced";
+        for (const control of controls) {
+            let visible = always || node.showAdvanced;
+            if (control.name === "fallback_text") visible &&= widget(node, "on_error").value === "continue";
+            if (control.name === "load_options" && !control.value) visible &&= widget(node, "lifecycle").value === "managed";
+            if (control.name === "thinking_budget" && !control.value) visible &&= ["default", "on"].includes(widget(node, "reasoning").value);
+            control.visibility.surfaces.canvas = visible ? "shown" : "never";
+        }
+    }
+    update();
+    node.setSize([node.size[0], node.computeSize()[1]]);
+    const configure = node.onConfigure;
+    node.onConfigure = function () {
+        const result = configure?.apply(this, arguments);
+        update();
+        return result;
+    };
+}
+
+const PLACEHOLDER = "(enter model ID)";
+const PLACEHOLDERS = new Set([PLACEHOLDER, "Start LM Studio Server & Refresh", "No LLM or VLM Models Found"]);
+const networkBadges = new WeakMap();
+
+function widget(node, name) {
+    return node.widgets?.find((item) => item.name === name);
+}
+
+function settings(node, legacy) {
+    const allow_external = widget(node, "allow_external")?.value === true;
+    if (legacy) {
+        return { host: widget(node, "host")?.value ?? "127.0.0.1", port: widget(node, "port")?.value ?? 1234, allow_external };
+    }
+    return {
+        provider: widget(node, "provider")?.value ?? "lmstudio",
+        base_url: widget(node, "base_url")?.value ?? "",
+        api_key_env: widget(node, "api_key_env")?.value ?? "",
+        vision_only: Boolean(widget(node, "vision_only")?.value),
+        allow_external,
+    };
+}
+
+function destination(node, legacy, offline) {
+    const values = settings(node, legacy);
+    const linked = node.inputs?.some(input => input.link != null && Object.hasOwn(values, input.name));
+    if (linked) return { linked: true, external: values.allow_external && !offline,
+        error: "Linked settings · Refresh needs widget values" };
+    const url = legacy ? `http://${values.host}:${values.port}` : values.base_url.trim();
+    if (!url && ["openai", "anthropic"].includes(values.provider)) return { error: "Enter a server URL" };
+    if (!url) return { label: "Local" };
+    let host;
+    try {
+        const parsed = new URL(url);
+        if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password ||
+            parsed.search || parsed.hash || url.includes("\\")) return { error: "Check server URL" };
+        host = parsed.hostname;
+        const authority = url.split("://")[1]?.split("/")[0].toLowerCase();
+        if (authority !== host && !authority?.startsWith(host + ":")) host = "";
+    } catch { return { error: "Check server URL" }; }
+    if (host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host)) return { label: "Local" };
+    if (/^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$|^\[f[cd][0-9a-f]{2}:/.test(host)) return { label: "LAN" };
+    if (offline) return { error: "External blocked by ComfyUI offline policy" };
+    if (!values.allow_external) return { error: "External blocked · Enable only for a trusted URL" };
+    return { label: "⚠ ONLINE", external: true };
+}
+
+function preserveSelection(node, modelName) {
+    const model = widget(node, modelName);
+    if (model?.value && !model.options.values.includes(model.value)) {
+        model.options.values = [model.value, ...model.options.values];
+    }
+}
+
+function addSettings(node, event) {
+    const settings = LiteGraph.createNode("AutoCaptionSettings");
+    const graph = node.graph;
+    if (!settings || !graph) return;
+    graph.beforeChange();
+    try {
+        settings.pos = [event.canvasX - settings.size[0], event.canvasY - 14];
+        graph.add(settings);
+        settings.connect(0, node, node.findInputSlot("parameters"));
+    } finally {
+        graph.afterChange();
+    }
+}
+
+function restoreControls(node) {
+    const configure = node.configure;
+    node.configure = function (data, ...args) {
+        const values = data.widgets_values;
+        if (Array.isArray(values) && !data.widgets_values_named) {
+            // Positional saves can contain a dynamic child and the original min P order.
+            const names = node.widgets.filter(w => w.serialize !== false && !w.name.includes(".")).map(w => w.name);
+            if (node.comfyClass === "AutoCaptionSettings") {
+                if (["text", "json_schema"].includes(values[5])) {
+                    names.splice(names.indexOf("min_p"), 1);
+                    names.splice(names.indexOf("output") + 1, 0, "min_p");
+                }
+                const index = names.indexOf("output");
+                if (values[index] === "json_schema") names.splice(index + 1, 0, "output.schema");
+            } else {
+                const index = names.indexOf("comfy_memory");
+                if (["free target VRAM", "Set free VRAM target"].includes(values[index])) {
+                    names.splice(index + 1, 0, "comfy_memory.free_gib");
+                }
+            }
+            data = { ...data, widgets_values_named: Object.fromEntries(values.map((v, i) => [names[i], v])) };
+        }
+        return configure.call(this, data, ...args);
+    };
+}
+
+app.registerExtension({
+    name: "AutoCaption.Controls",
+    setup() {
+        const canvas = app.canvas;
+        const showMenu = canvas?.showConnectionMenu;
+        if (!showMenu) return;
+        canvas.showConnectionMenu = function (options) {
+            const menu = showMenu.apply(this, arguments);
+            const { nodeTo, slotTo, e } = options;
+            if (nodeTo?.comfyClass !== "AutoCaptionGenerate" || slotTo?.name !== "parameters" ||
+                !menu?.addItem || !menu.root || !e) return menu;
+            const item = menu.addItem("Generation Settings", { callback: () => addSettings(nodeTo, e) });
+            menu.root.querySelector(".litemenu-entry")?.before(item);
+            return menu;
+        };
+        const connector = canvas.linkConnector;
+        connector?.events?.addEventListener("dropped-on-canvas", event => {
+            if (event.detail.shiftKey || connector.renderLinks.length !== 1 ||
+                app.ui.settings.getSettingValue("Comfy.LinkRelease.Action") !== "search box") return;
+            const { node, fromSlot, fromReroute, toType } = connector.renderLinks[0];
+            if (node?.comfyClass !== "AutoCaptionGenerate" || toType !== "output" || fromReroute ||
+                fromSlot.name !== "parameters" || fromSlot.link != null) return;
+            event.stopImmediatePropagation();
+            addSettings(node, event.detail);
+        }, { capture: true });
+    },
+    nodeCreated(node) {
+        if (node.comfyClass === "AutoCaptionSettings") {
+            samplingSteps(node);
+            const minP = widget(node, "min_p");
+            node.widgets.splice(node.widgets.indexOf(minP), 1);
+            node.widgets.splice(node.widgets.indexOf(widget(node, "top_p")) + 1, 0, minP);
+            restoreControls(node);
+        }
+        if (node.comfyClass === "AutoCaptionModelLoader") restoreControls(node);
+        if (generationNodes.has(node.comfyClass)) compactControls(node);
+        if (!["AutoCaptionGenerate", "AutoCaptionInference", "AutoCaptionUnloadModel"].includes(node.comfyClass)) return;
+        if (typeof LGraphBadge !== "function" || !node.badges) return;
+        const unknown = new LGraphBadge({text: "Check model connection", bgColor: "#514538"});
+        node.badges.push(() => networkBadges.get(node.getInputNode(0)) ?? unknown);
+    },
+    async beforeRegisterNodeDef(nodeType, nodeData) {
+        const legacy = nodeData.name === "AutoCaptionLMStudioCaptioner";
+        if (!legacy && nodeData.name !== "AutoCaptionModelLoader") return;
+        const modelName = legacy ? "model_name" : "model";
+        const placeholder = legacy ? "Start LM Studio Server & Refresh" : PLACEHOLDER;
+        const offline = nodeData.input?.optional?.allow_external?.[1]?.autocaption_offline;
+
+        const onNodeCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+            const result = onNodeCreated?.apply(this, arguments);
+            const node = this;
+            let activeRequest, timer, automaticModel;
+            const memory = widget(node, "comfy_memory");
+            const oldPolicies = memory?.options.values.slice(3);
+            function labelMemory() {
+                const target = widget(node, "comfy_memory.free_gib");
+                if (target) target.label = "Target free VRAM (GiB)";
+            }
+            if (memory) {
+                memory.options.values = memory.options.values.slice(0, 3);
+                const change = memory.callback;
+                memory.callback = function () {
+                    const result = change?.apply(this, arguments);
+                    labelMemory();
+                    return result;
+                };
+            }
+            let models = [];
+            const model = widget(node, modelName);
+            const manual = widget(node, "model_override");
+            const access = widget(node, "allow_external");
+            const badge = typeof LGraphBadge === "function" && node.badges ? new LGraphBadge({text: "Local"}) : null;
+            if (badge) {
+                node.badges.push(badge);
+                networkBadges.set(node, badge);
+            }
+            function report(message, severity = "info") {
+                showCapabilities();
+                app.extensionManager?.toast?.add({severity, summary: "AutoCaption", detail: message, life: 5000});
+            }
+            function showCapabilities() {
+                const route = destination(node, legacy, offline);
+                if (access) access.label = route.external ? "⚠ Sends prompts and images online" : "Allow external requests";
+                if (badge) {
+                    badge.text = route.linked ? (route.external ? "⚠ May send online" : "Local / LAN only")
+                        : route.error ? "Blocked" : route.external ? "⚠ ONLINE" : route.label;
+                    badge.bgColor = route.external ? "#a52b23" : route.error ? "#854513" : route.label === "LAN" ? "#285376" : "#205545";
+                }
+                if (route.error) {
+                    refresh.label = route.error;
+                    return;
+                }
+                const current = models.find(item => item.id === model.value);
+                const notes = [route.label, "Refresh models"];
+                if (current?.vision != null) notes.push(current.vision ? "Vision" : "Text only");
+                if (current?.reasoning?.length) notes.push("Reasoning " + current.reasoning.join("/"));
+                refresh.label = notes.join(" · ");
+            }
+            function scheduleRefresh() {
+                clearTimeout(timer);
+                activeRequest?.abort();
+                if (legacy || !node.graph) return;
+                timer = setTimeout(() => {
+                    if (!node.graph || destination(node, false, offline).label !== "Local") return;
+                    const { provider } = settings(node, false);
+                    if (["lmstudio", "ollama", "openai_compatible"].includes(provider)) refreshModels(true);
+                }, 400);
+            }
+            async function refreshModels(automatic = false) {
+                clearTimeout(timer);
+                activeRequest?.abort();
+                const route = destination(node, legacy, offline);
+                if (route.error) return report(route.error, "warn");
+                const controller = new AbortController();
+                activeRequest = controller;
+                const requested = settings(node, legacy);
+                function failed(message) {
+                    if (automatic) {
+                        showCapabilities();
+                        refresh.label += " · Unavailable";
+                    } else report(message, "error");
+                }
+                refresh.label = "Refreshing models…";
+                node.setDirtyCanvas(true, true);
+                try {
+                    const response = await api.fetchApi(legacy ? "/autocaption/legacy-models" : "/autocaption/models", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(automatic ? { ...requested, allow_external: false } : requested),
+                        signal: controller.signal,
+                    });
+                    const data = await response.json();
+                    if (controller.signal.aborted) return;
+                    if (JSON.stringify(requested) !== JSON.stringify(settings(node, legacy))) {
+                        showCapabilities();
+                        return;
+                    }
+                    if (!response.ok || data.error) {
+                        failed(data.error || "Could not list models. Check server settings.");
+                        return;
+                    }
+                    models = data.models ?? [];
+                    const ids = [...new Set(models.map(item => item.id).filter(Boolean))];
+                    const selected = model.value;
+                    const hasSelection = selected && !PLACEHOLDERS.has(selected) && selected !== automaticModel;
+                    model.options.values = hasSelection && !ids.includes(selected) ? [selected, ...ids] : ids;
+                    if (!hasSelection) {
+                        model.value = ids[0] ?? placeholder;
+                        automaticModel = model.value;
+                    }
+                    if (!model.options.values.length) model.options.values = [placeholder];
+                    if (automatic) {
+                        showCapabilities();
+                        if (!ids.length) refresh.label += " · No models found";
+                    } else if (!ids.length) report(legacy ? "No models listed in LM Studio." : "No models listed. Enter a manual model ID under Advanced.", "warn");
+                    else if (hasSelection && !ids.includes(selected)) report("Saved model retained. Choose another model to switch.", "warn");
+                    else showCapabilities();
+                } catch (error) {
+                    if (!controller.signal.aborted && error.name !== "AbortError") {
+                        failed("Could not refresh models. Check the ComfyUI connection and try again.");
+                    }
+                } finally {
+                    node.setDirtyCanvas(true, true);
+                }
+            }
+            const refresh = node.addWidget("button", "Refresh models", null, () => refreshModels(), { serialize: false });
+            refresh.serialize = false;
+            refresh.tooltip = "Update the model selector. Loopback servers refresh automatically. Other servers require a click.";
+            if (!legacy) {
+                node.widgets.splice(node.widgets.indexOf(refresh), 1);
+                node.widgets.splice(node.widgets.indexOf(model) + 1, 0, refresh);
+                if (node.setSize) node.setSize([node.size[0], node.computeSize()[1]]);
+            }
+            const select = model.callback;
+            model.callback = function () {
+                const result = select?.apply(this, arguments);
+                automaticModel = undefined;
+                if (manual) manual.value = "";
+                showCapabilities();
+                return result;
+            };
+            if (manual) {
+                const edit = manual.callback;
+                manual.callback = function () {
+                    const result = edit?.apply(this, arguments);
+                    automaticModel = undefined;
+                    if (manual.value.trim()) model.value = manual.value.trim();
+                    preserveSelection(node, modelName);
+                    showCapabilities();
+                    return result;
+                };
+            }
+
+            const settingNames = Object.keys(settings(node, legacy));
+            for (const name of settingNames) {
+                const input = widget(node, name);
+                if (!input) continue;
+                const callback = input.callback;
+                input.callback = function () {
+                    const result = callback?.apply(this, arguments);
+                    models = [];
+                    model.options.values = [model.value || placeholder];
+                    scheduleRefresh();
+                    showCapabilities();
+                    node.setDirtyCanvas(true, true);
+                    return result;
+                };
+            }
+
+            const onAdded = node.onAdded;
+            node.onAdded = function () {
+                const result = onAdded?.apply(this, arguments);
+                if (PLACEHOLDERS.has(model.value)) scheduleRefresh();
+                return result;
+            };
+            const onRemoved = node.onRemoved;
+            node.onRemoved = function () {
+                clearTimeout(timer);
+                activeRequest?.abort();
+                return onRemoved?.apply(this, arguments);
+            };
+            const configure = node.onConfigure;
+            node.onConfigure = function () {
+                const result = configure?.apply(this, arguments);
+                clearTimeout(timer);
+                automaticModel = undefined;
+                if (memory) {
+                    const index = oldPolicies.indexOf(memory.value);
+                    if (index >= 0) memory.value = memory.options.values[index];
+                    labelMemory();
+                }
+                const id = manual?.value?.trim();
+                if (id) model.value = id;
+                preserveSelection(node, modelName);
+                showCapabilities();
+                return result;
+            };
+            const connected = node.onConnectionsChange;
+            node.onConnectionsChange = function () {
+                const result = connected?.apply(this, arguments);
+                showCapabilities();
+                return result;
+            };
+            preserveSelection(node, modelName);
+            showCapabilities();
+            return result;
+        };
+    },
+});

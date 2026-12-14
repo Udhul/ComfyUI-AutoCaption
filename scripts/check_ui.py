@@ -18,6 +18,8 @@ async def check(url, executable):
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.on('request', lambda request: discovery_requests.append(request.url)
                     if request.url.endswith('/autocaption/models') else None)
+            await page.route('**/autocaption/models', lambda route: route.fulfill(
+                json={'models': [{'id': 'vision-a'}, {'id': 'vision-b'}]}))
             await page.goto(url, wait_until='networkidle')
             await page.wait_for_function("window.app?.graph != null")
             await page.keyboard.press('Escape')
@@ -50,12 +52,9 @@ async def check(url, executable):
                 app.graph.remove(copy); return valid;
             }''')
             assert restored
-            assert not discovery_requests, 'Node creation must not contact a model server.'
-            # Only discovery is intercepted. This never contacts an inference backend.
-            await page.route('**/autocaption/models', lambda route: route.fulfill(
-                json={'models': [{'id': 'vision-a'}, {'id': 'vision-b'}]}))
+            await page.wait_for_function("uiCheck.loader.widgets.find(w=>w.name==='model').value==='vision-a'")
             models = await page.evaluate('''async () => {
-                const {loader}=uiCheck; await loader.widgets.find(w=>w.name==='Refresh models').callback();
+                const {loader}=uiCheck;
                 const model=loader.widgets.find(w=>w.name==='model');
                 return {selected:model.value, choices:Array.from(model.options.values)};
             }''')

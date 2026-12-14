@@ -176,6 +176,5 @@ They do not unpack those objects. Use native Latent From Batch to select samples
 inside a LATENT. Text-only nodes intentionally normalize nested text lists.
 
 Show Text uses one scrollable, read-only preview, retains the full text, and
-preserves manual sizing and saved captions. Model lists refresh only on request;
-failed or stale responses retain the saved selection. For image outputs use
-native Preview Image; convert a MASK with native Convert Mask to Image first.
+preserves manual sizing and saved captions. For image outputs use native Preview
+Image. Convert a MASK with native Convert Mask to Image first.

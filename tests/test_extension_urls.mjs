@@ -4,8 +4,7 @@ import test from "node:test";
 
 test("frontend dependencies resolve within the ComfyUI deployment prefix", async () => {
     for (const [file, dependencies] of [
-        ["generation.js", ["app.js"]],
-        ["model_loader.js", ["app.js", "api.js"]],
+        ["autocaption.js", ["app.js", "api.js"]],
         ["show_text.js", ["app.js", "widgets.js"]],
     ]) {
         const source = await readFile(new URL(`../js/${file}`, import.meta.url), "utf8");
