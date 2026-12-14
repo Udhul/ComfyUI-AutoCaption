@@ -10,7 +10,8 @@
       "vision_only": false,
       "lifecycle": "managed",
       "load_options": "{}",
-      "timeout": 120
+      "timeout": 120,
+      "unload_after_execution": true
     }
   },
   "reference_1": {
@@ -95,7 +96,7 @@
     }
   },
   "describe": {
-    "class_type": "AutoCaptionInference",
+    "class_type": "AutoCaptionGenerate",
     "inputs": {
       "model_proxy": [
         "llm",
@@ -105,15 +106,13 @@
         "instructions",
         0
       ],
-      "temperature": -1,
       "seed": -1,
       "system_prompt": "Return only the requested prompt text; no preface or analysis.",
       "image": [
         "groups",
         0
       ],
-      "inference_mode": "per_batch",
-      "unload_after_execution": true
+      "inference_mode": "per_batch"
     }
   },
   "show": {

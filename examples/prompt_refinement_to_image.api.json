@@ -22,7 +22,7 @@
     }
   },
   "draft": {
-    "class_type": "AutoCaptionInference",
+    "class_type": "AutoCaptionGenerate",
     "inputs": {
       "model_proxy": [
         "llm",
@@ -32,10 +32,9 @@
         "ideas",
         0
       ],
-      "temperature": -1,
       "seed": -1,
       "system_prompt": "Return only the requested prompt text; no preface or analysis.",
-      "prompt_template": "Expand this image idea into a concrete visual prompt while preserving its intent: {prompt}"
+      "parameters": "{\"prompt_template\": \"Expand this image idea into a concrete visual prompt while preserving its intent: {prompt}\"}"
     }
   },
   "critique_prompt": {
@@ -53,7 +52,7 @@
     }
   },
   "critique": {
-    "class_type": "AutoCaptionInference",
+    "class_type": "AutoCaptionGenerate",
     "inputs": {
       "model_proxy": [
         "llm",
@@ -63,7 +62,6 @@
         "critique_prompt",
         0
       ],
-      "temperature": -1,
       "seed": -1,
       "system_prompt": "Return only the requested prompt text; no preface or analysis."
     }
@@ -87,7 +85,7 @@
     }
   },
   "refine": {
-    "class_type": "AutoCaptionInference",
+    "class_type": "AutoCaptionGenerate",
     "inputs": {
       "model_proxy": [
         "llm",
@@ -97,18 +95,19 @@
         "revision_prompt",
         0
       ],
-      "temperature": -1,
       "seed": -1,
       "system_prompt": "Return only the requested prompt text; no preface or analysis.",
-      "parameters": "{\"max_tokens\": 1024, \"json_schema\": {\"type\": \"object\", \"properties\": {\"positive\": {\"type\": \"string\"}, \"negative\": {\"type\": \"string\"}}, \"required\": [\"positive\", \"negative\"], \"additionalProperties\": false}}",
-      "unload_after_execution": true
+      "parameters": [
+        "structured",
+        0
+      ]
     }
   },
   "positive": {
     "class_type": "AutoCaptionJSONExtract",
     "inputs": {
       "text": [
-        "refine",
+        "release",
         0
       ],
       "pointer": "/positive",
@@ -120,7 +119,7 @@
     "class_type": "AutoCaptionJSONExtract",
     "inputs": {
       "text": [
-        "refine",
+        "release",
         0
       ],
       "pointer": "/negative",
@@ -222,9 +221,30 @@
     "class_type": "AutoCaptionShowText",
     "inputs": {
       "text": [
+        "release",
+        0
+      ]
+    }
+  },
+  "release": {
+    "class_type": "AutoCaptionUnloadModel",
+    "inputs": {
+      "model_proxy": [
+        "llm",
+        0
+      ],
+      "text": [
         "refine",
         0
       ]
+    }
+  },
+  "structured": {
+    "class_type": "AutoCaptionSettings",
+    "inputs": {
+      "max_tokens": 1024,
+      "output": "json_schema",
+      "output.schema": "{\"type\": \"object\", \"properties\": {\"positive\": {\"type\": \"string\"}, \"negative\": {\"type\": \"string\"}}, \"required\": [\"positive\", \"negative\"], \"additionalProperties\": false}"
     }
   }
 }

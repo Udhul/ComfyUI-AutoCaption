@@ -124,13 +124,14 @@ def verify_graphs(info, session, base, provider):
         "batch": node(info, "AutoCaptionBatchCreatorExpanding", **{
             "inputs.input0": ["a", 0], "inputs.input1": ["b", 0],
         }),
-        "settings": node(info, "AutoCaptionGenerationSettings", temperature=0.3, top_p=0.9, max_tokens=64, seed=11),
+        "settings": node(info, "AutoCaptionSettings", temperature=0.3, top_p=0.9, max_tokens=64,
+                         output="text", prompt_template="caption:{prompt}"),
         "connection": node(info, "AutoCaptionModelLoader", provider="openai_compatible",
                            base_url=endpoint + "/v1", model="fixture-model", api_key_env="AUTOCAPTION_SMOKE_UNUSED_KEY"),
         "image": node(info, "EmptyImage", width=64, height=64, batch_size=2, color=0),
-        "generate": node(info, "AutoCaptionInference", model_proxy=["connection", 0],
+        "generate": node(info, "AutoCaptionGenerate", model_proxy=["connection", 0],
                          prompt=["batch", 0], image=["image", 0], parameters=["settings", 0],
-                         system_prompt="Describe accurately.", prompt_template="caption:{prompt}"),
+                         system_prompt="Describe accurately.", seed=11),
         "show": node(info, "AutoCaptionShowText", text=["generate", 0]),
         "status": node(info, "AutoCaptionShowText", text=["generate", 2]),
     }
@@ -147,9 +148,9 @@ def verify_graphs(info, session, base, provider):
         assert body["messages"][-1]["content"][1]["image_url"]["url"].startswith("data:image/")
     lifecycle_graph = {
         "lm": node(info, "AutoCaptionModelLoader", provider="lmstudio", base_url=endpoint,
-                   model="fixture-model", lifecycle="managed", api_key_env="AUTOCAPTION_SMOKE_UNUSED_KEY"),
-        "caption": node(info, "AutoCaptionInference", model_proxy=["lm", 0], prompt="first",
-                        unload_after_execution=True),
+                   model="fixture-model", lifecycle="managed", api_key_env="AUTOCAPTION_SMOKE_UNUSED_KEY",
+                   comfy_memory="offload ComfyUI models", unload_after_execution=True),
+        "caption": node(info, "AutoCaptionGenerate", model_proxy=["lm", 0], prompt="first"),
         "show_lm": node(info, "AutoCaptionShowText", text=["caption", 0]),
     }
     first = queue(session, base, lifecycle_graph)
@@ -165,9 +166,9 @@ def verify_graphs(info, session, base, provider):
     assert unloaded == ["fixture-instance-1", "fixture-instance-2"], unloaded
     schema = {"type": "object", "properties": {"caption": {"type": "string"}},
               "required": ["caption"], "additionalProperties": False}
-    lifecycle_graph["caption"]["inputs"].update(
-        prompt="hybrid", seed=17, parameters=json.dumps({"json_schema": schema})
-    )
+    lifecycle_graph["structured"] = node(info, "AutoCaptionSettings", output="json_schema",
+                                          **{"output.schema": json.dumps(schema)})
+    lifecycle_graph["caption"]["inputs"].update(prompt="hybrid", seed=17, parameters=["structured", 0])
     call_count = len(provider.calls)
     hybrid = queue(session, base, lifecycle_graph)
     assert json.loads(hybrid["outputs"]["show_lm"]["text"][0]) == {"caption": "hybrid"}, hybrid

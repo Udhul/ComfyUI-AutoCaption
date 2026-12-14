@@ -3,8 +3,8 @@
 from comfy_api.latest import ComfyExtension, io
 
 from .nodes.model import ModelLoader, UnloadModel
-from .nodes.parameters import GenerationSettings
-from .nodes.inference import Inference
+from .nodes.parameters import GenerationSettings, Settings
+from .nodes.inference import Generate, Inference
 from .nodes.dataset import LoadDataset, SaveDataset
 from .nodes.logic import TextCondition
 from .nodes.structured_text import JSONExtract, TextList
@@ -25,10 +25,10 @@ class AutoCaptionExtension(ComfyExtension):
         register_routes()
 
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [ModelLoader, GenerationSettings, Inference, UnloadModel, LoadDataset, SaveDataset,
+        return [ModelLoader, Settings, Generate, UnloadModel, LoadDataset, SaveDataset,
                 TextCondition, JSONExtract, TextList, ShardedTextEncoderLoader, DrawAnnotations, TextAdder, TextJoiner, TextReplacer, ShowText,
                 PrintText, ListItemSelector, MatchingIndices, BatchCreatorExpanding,
-                LMStudioCaptioner, BatchCreator, BatchCreatorLarge, ParseAnnotationText, RenderAnnotations]
+                Inference, GenerationSettings, LMStudioCaptioner, BatchCreator, BatchCreatorLarge, ParseAnnotationText, RenderAnnotations]
 
 
 async def comfy_entrypoint() -> ComfyExtension:

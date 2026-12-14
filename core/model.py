@@ -17,6 +17,9 @@ class ModelHandle:
     """Reusable connection settings, safe to retain in ComfyUI's output cache."""
 
     config: ModelConfig
+    release_comfy: bool = False
+    target_free_bytes: int = 0
+    unload_after: bool = False
 
 
 def endpoint_lock(config):
@@ -95,15 +98,25 @@ async def model_session(handle, release_comfy_models=False, unload_after=False):
     from comfy import model_management
 
     config = handle.config
+    unload_after = unload_after or handle.unload_after
     provider = Provider(config)
     manageable = config.provider in {"lmstudio", "ollama"}
     session = ModelSession(provider, config.model, [])
     # Hosted providers have no model lifecycle; their independent requests can overlap.
     lock = endpoint_lock(config) if manageable else asyncio.Lock()
     async with interruptible_lock(lock):
-        if release_comfy_models:
+        if release_comfy_models or handle.release_comfy:
             model_management.unload_all_models()
             model_management.soft_empty_cache()
+        elif handle.target_free_bytes:
+            device = model_management.get_torch_device()
+            if device.type == "cpu":
+                session.warnings.append("ComfyUI is running on CPU. No VRAM was released.")
+            else:
+                model_management.free_memory(handle.target_free_bytes, device)
+                model_management.soft_empty_cache()
+                if model_management.get_free_memory(device) < handle.target_free_bytes:
+                    session.warnings.append("ComfyUI could not free the requested amount of VRAM.")
         if not manageable and (config.lifecycle == "managed" or unload_after):
             session.warnings.append("This provider has no model load/unload API; lifecycle controls were ignored.")
         acquired = False

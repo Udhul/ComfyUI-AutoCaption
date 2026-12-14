@@ -20,20 +20,18 @@
     }
   },
   "3": {
-    "class_type": "AutoCaptionInference",
+    "class_type": "AutoCaptionGenerate",
     "inputs": {
       "model_proxy": [
         "1",
         0
       ],
       "prompt": "Describe this image in one paragraph.",
-      "temperature": -1,
       "seed": -1,
       "image": [
         "2",
         0
-      ],
-      "unload_after_execution": false
+      ]
     }
   },
   "4": {

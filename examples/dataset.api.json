@@ -10,7 +10,8 @@
       "vision_only": false,
       "lifecycle": "server_default",
       "load_options": "{}",
-      "timeout": 120
+      "timeout": 120,
+      "unload_after_execution": true
     }
   },
   "2": {
@@ -25,21 +26,19 @@
     }
   },
   "3": {
-    "class_type": "AutoCaptionInference",
+    "class_type": "AutoCaptionGenerate",
     "inputs": {
       "model_proxy": [
         "1",
         0
       ],
       "prompt": "Describe this image in one paragraph.",
-      "temperature": -1,
       "seed": -1,
       "image": [
         "2",
         0
       ],
-      "on_error": "stop",
-      "unload_after_execution": true
+      "on_error": "stop"
     }
   },
   "4": {

@@ -25,7 +25,7 @@ from autocaption.core.model import ModelHandle
 from autocaption.core.providers import Generation, ModelConfig
 from autocaption.nodes.dataset import LoadDataset
 from autocaption.nodes.encoders import ShardedTextEncoderLoader
-from autocaption.nodes.inference import Inference
+from autocaption.nodes.inference import Generate, Inference
 
 
 async def schedule(node_type, **inputs):
@@ -103,8 +103,8 @@ def provider(monkeypatch):
     return ProviderSpy
 
 
-def connection():
-    return ModelHandle(ModelConfig("lmstudio", model="fixture-model", lifecycle="managed"))
+def connection(unload=False):
+    return ModelHandle(ModelConfig("lmstudio", model="fixture-model", lifecycle="managed"), unload_after=unload)
 
 
 def image_markers(urls):
@@ -118,17 +118,17 @@ def image_markers(urls):
 
 
 async def test_caption_template_refine_and_native_text_encode_preserve_pairing(provider):
-    shared = connection()
+    shared = connection(unload=True)
     images = torch.stack([torch.full((8, 6, 3), value / 255) for value in (20, 200)])
-    captions = await schedule(Inference, model_proxy=[shared], prompt=["first", "second"],
+    captions = await schedule(Generate, model_proxy=[shared], prompt=["first", "second"],
                               image=[images])
     assert captions[0] == ["caption:first", "caption:second"]
     assembled = await schedule(StringFormat, **{
         "values.a": ["make it night"], "values.b": captions[0],
         "f_string": ["{a}\nScene: {b}"],
     })
-    rewritten = await schedule(Inference, model_proxy=[shared], prompt=assembled[0],
-                               system_prompt=["rewrite"], unload_after_execution=[True])
+    rewritten = await schedule(Generate, model_proxy=[shared], prompt=assembled[0],
+                               system_prompt=["rewrite"])
     positive = await schedule(JsonExtractString, json_string=rewritten[0], key=["positive"])
     negative = await schedule(JsonExtractString, json_string=rewritten[0], key=["negative"])
     clip = EncoderSpy()
@@ -174,7 +174,7 @@ async def test_empty_dataset_branch_silently_skips_generation_and_native_encoder
     monkeypatch.setattr("autocaption.nodes.dataset.folder_paths.get_input_directory", lambda: str(tmp_path))
     loaded = await schedule(LoadDataset, folder=[""], recursive=[False], caption_format=["txt"],
                             skip_captioned=[False], batch_size=[8], batch_index=[0])
-    captions = await schedule(Inference, model_proxy=[connection()], prompt=["caption this"], image=loaded[0])
+    captions = await schedule(Generate, model_proxy=[connection()], prompt=["caption this"], image=loaded[0])
     clip = EncoderSpy()
     encoded = await schedule(comfy_nodes.CLIPTextEncode, clip=[clip], text=captions[0])
     assert len(encoded[0]) == 1 and isinstance(encoded[0][0], ExecutionBlocker)
@@ -184,7 +184,7 @@ async def test_empty_dataset_branch_silently_skips_generation_and_native_encoder
 
 
 async def test_connected_empty_generation_input_silently_skips_native_encoder(provider):
-    captions = await schedule(Inference, model_proxy=[connection()], prompt=["caption this"], image=[])
+    captions = await schedule(Generate, model_proxy=[connection()], prompt=["caption this"], image=[])
     clip = EncoderSpy()
     encoded = await schedule(comfy_nodes.CLIPTextEncode, clip=[clip], text=captions[0])
     assert isinstance(encoded[0][0], ExecutionBlocker)
@@ -204,7 +204,7 @@ async def test_mixed_empty_dataset_pages_caption_and_save_valid_siblings(provide
     monkeypatch.setattr(dataset.folder_paths, "get_output_directory", lambda: str(destination))
 
     loaded = await schedule(LoadDataset, folder=[""], batch_size=[1], batch_index=[9, 1, 0])
-    generated = await schedule(Inference, model_proxy=[connection()], prompt=loaded[1], image=loaded[0])
+    generated = await schedule(Generate, model_proxy=[connection()], prompt=loaded[1], image=loaded[0])
     saved = await schedule(dataset.SaveDataset, filenames=loaded[1], captions=generated[0],
                            images=loaded[0], folder=["captions"])
 
@@ -244,7 +244,7 @@ async def test_successful_caption_indices_keep_dataset_columns_aligned(provider,
 
     monkeypatch.setattr(provider, "generate", fail_middle)
     loaded = await schedule(LoadDataset, folder=[""], batch_size=[3], batch_index=[0])
-    generated = await schedule(Inference, model_proxy=[connection()], prompt=loaded[1], image=loaded[0],
+    generated = await schedule(Generate, model_proxy=[connection()], prompt=loaded[1], image=loaded[0],
                                on_error=["continue"], fallback_text=["DO NOT SAVE"])
     statuses = await schedule(JSONExtract, text=generated[2], pointer=["/ok"],
                               on_missing=["error"], default_value=[""])
@@ -271,7 +271,7 @@ async def test_successful_caption_indices_keep_dataset_columns_aligned(provider,
 ])
 async def test_refined_prompt_keeps_original_image_on_native_qwen_edit_path(provider, encoder_type, image_key):
     source = torch.full((1, 8, 12, 3), 0.25)
-    generated = await schedule(Inference, model_proxy=[connection()], prompt=["change the coat to red"], image=[source])
+    generated = await schedule(Generate, model_proxy=[connection()], prompt=["change the coat to red"], image=[source])
     clip, vae = EncoderSpy(), VAESpy()
     encoded = await schedule(encoder_type, clip=[clip], prompt=generated[0], vae=[vae], **{image_key: [source]})
     assert clip.calls[0]["text"].endswith("caption:change the coat to red")
@@ -330,7 +330,7 @@ async def test_shared_native_clip_routes_generated_text_back_to_same_encoder(mon
     encoded = await schedule(comfy_nodes.CLIPTextEncode, clip=loaded[0], text=generated[0])
     assert loads == [("qwen3/model.safetensors.index.json", "lumina2", "cpu")]
     assert loaded[0] == [clip]
-    assert generated == [["refined:first scene", "refined:second scene"],
+    assert generated[:2] == [["refined:first scene", "refined:second scene"],
                          ["fixture reasoning", "fixture reasoning"]]
     assert [entry[0][1]["fixture_prompt"] for entry in encoded[0]] == generated[0]
     assert [call["text"] for call in clip.calls] == [

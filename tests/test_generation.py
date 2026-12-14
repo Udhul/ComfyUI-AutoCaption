@@ -15,7 +15,7 @@ from autocaption.core import model as resource
 from autocaption.core.images import image_data_url
 from autocaption.core.model import ModelHandle
 from autocaption.core.providers import Generation, ModelConfig, ModelInfo, ProviderError
-from autocaption.nodes.inference import Inference
+from autocaption.nodes.inference import Generate, Inference
 from autocaption.nodes.model import ModelLoader, UnloadModel
 from autocaption.nodes.parameters import GenerationSettings
 from autocaption.nodes.logic import TextCondition
@@ -75,6 +75,21 @@ async def test_reusable_handle_loads_again_after_unload_and_keeps_batch_order(ba
     assert backend.events.count("load") == 2
     assert backend.events.count(("unload", "instance")) == 2
     assert backend.events[5] == ("unload", "instance")
+
+
+async def test_shared_memory_policy_preflights_all_items_then_releases_once(backend, monkeypatch):
+    device = torch.device("cuda:1")
+    monkeypatch.setattr(model_management, "get_torch_device", lambda: device)
+    monkeypatch.setattr(model_management, "get_free_memory", lambda dev: 5 * 1024**3)
+    monkeypatch.setattr(model_management, "free_memory", lambda size, dev: backend.events.append((size, dev)))
+    shared = ModelLoader.execute("lmstudio", "", "test", lifecycle="managed", unload_after_execution=True,
+                                 comfy_memory={"comfy_memory": "free target VRAM", "free_gib": 4.5}).result[0]
+    with pytest.raises(ValueError, match="reasoning.*seed"):
+        await Generate.execute(shared, ["one", "two"], seed=[-1, 0], parameters='{"reasoning":"off"}')
+    assert not backend.events
+    await Generate.execute(shared, ["one", "two"])
+    assert backend.events[:3] == [(int(4.5 * 1024**3), device), "empty_cache", "load"]
+    assert backend.events[5:] == [("unload", "instance")]
 
 
 async def test_remote_default_never_releases_local_memory(backend):
@@ -473,15 +488,15 @@ async def test_native_cache_keeps_distinct_generate_nodes_independent(monkeypatc
             return False
 
     monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "AutoCaptionModelLoader", ModelLoader)
-    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "AutoCaptionInference", Inference)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "AutoCaptionGenerate", Generate)
     monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "AutoCaptionLMStudioCaptioner", LMStudioCaptioner)
     ModelLoader.INPUT_TYPES()
-    Inference.INPUT_TYPES()
+    Generate.INPUT_TYPES()
     LMStudioCaptioner.INPUT_TYPES()
     graph = DynamicPrompt({
         "model": {"class_type": "AutoCaptionModelLoader", "inputs": {"provider": "openai_compatible", "model": "fixture"}},
-        "first": {"class_type": "AutoCaptionInference", "inputs": {"model_proxy": ["model", 0], "prompt": "same"}},
-        "second": {"class_type": "AutoCaptionInference", "inputs": {"model_proxy": ["model", 0], "prompt": "same"}},
+        "first": {"class_type": "AutoCaptionGenerate", "inputs": {"model_proxy": ["model", 0], "prompt": "same"}},
+        "second": {"class_type": "AutoCaptionGenerate", "inputs": {"model_proxy": ["model", 0], "prompt": "same"}},
         "legacy_first": {"class_type": "AutoCaptionLMStudioCaptioner", "inputs": {"model_name": "fixture [llm]", "message": "same"}},
         "legacy_second": {"class_type": "AutoCaptionLMStudioCaptioner", "inputs": {"model_name": "fixture [llm]", "message": "same"}},
     })
