@@ -68,7 +68,7 @@ def source_files(project):
     )}
     for directory in ("docs", "examples", "scripts", "tests"):
         source.update(path.relative_to(project) for path in (project / directory).rglob("*")
-                      if path.is_file() and path.suffix in {".md", ".json", ".py", ".sh", ".mjs", ".example"})
+                      if path.is_file() and path.suffix in {".md", ".png", ".json", ".py", ".sh", ".mjs", ".example"})
     return runtime, source
 
 
