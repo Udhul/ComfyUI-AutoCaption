@@ -1,4 +1,4 @@
-"""Explicit, bounded model discovery for the loader's refresh button."""
+"""Bounded discovery for the model selector."""
 
 import asyncio
 import re

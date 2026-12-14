@@ -4,8 +4,7 @@ import test from "node:test";
 
 let extension;
 let fetchResponse;
-let notice;
-globalThis.__discoveryTestApp = { extensionManager: { toast: { add(value) { notice = value; } } }, registerExtension(value) { extension = value; } };
+globalThis.__discoveryTestApp = { registerExtension(value) { extension = value; } };
 globalThis.__discoveryTestApi = { async fetchApi(...args) { return fetchResponse(...args); } };
 const source = (await readFile(new URL("../js/autocaption.js", import.meta.url), "utf8"))
     .replace('import { app } from "../../scripts/app.js";', "const app = globalThis.__discoveryTestApp;")
@@ -24,7 +23,9 @@ class Loader {
         this.onNodeCreated();
     }
     addWidget(type, name, value, callback, options) {
-        const widget = { type, name, value, callback, options };
+        return this.addCustomWidget({ type, name, value, callback, options });
+    }
+    addCustomWidget(widget) {
         this.widgets.push(widget);
         return widget;
     }
@@ -50,7 +51,7 @@ test("manual discovery preserves the saved model", async () => {
     await node.refresh();
     assert.equal(node.get("model").value, "saved-model");
     assert.deepEqual(node.get("model").options.values, ["saved-model", "new-model"]);
-    assert.match(notice.detail, /Saved model retained/);
+    assert.match(node.get("model details").value, /Saved model retained/);
     assert.equal(node.get("Refresh models").serialize, false);
 });
 
@@ -64,7 +65,6 @@ test("response for old settings cannot replace current choices", async () => {
     await pending;
     assert.equal(node.get("model").value, "saved");
     assert.equal(node.get("model").options.values.includes("stale"), false);
-    assert.match(node.get("Refresh models").label, /Local.*Refresh models/);
 });
 
 test("superseded requests cannot overwrite a newer model list", async (t) => {
@@ -85,7 +85,7 @@ test("superseded requests cannot overwrite a newer model list", async (t) => {
         await first;
         assert.equal(node.get("model").value, "current");
         assert.deepEqual(node.get("model").options.values, ["current"]);
-        assert.match(node.get("Refresh models").label, /Vision.*off\/on/);
+        assert.match(node.get("model details").value, /Vision.*off \/ on/);
     });
 });
 
@@ -112,7 +112,7 @@ test("automatic refresh uses the final loopback settings and never follows an ed
         calls.push(JSON.parse(body));
         return Response.json({ models: [{ id: "local" }] });
     };
-    for (const url of ["http://localhost:9000", "http://192.168.1.50", "https://models.example.invalid"]) {
+    for (const url of ["localhost", "127.0.0.1:9000", "localhost.example.invalid", "127.0.0.1@host.invalid", "http://192.168.1.50", "https://models.example.invalid"]) {
         const node = new Loader();
         node.graph = {};
         node.onAdded();
@@ -121,7 +121,7 @@ test("automatic refresh uses the final loopback settings and never follows an ed
         node.get("base_url").callback();
     }
     await new Promise(resolve => setTimeout(resolve, 500));
-    assert.deepEqual(calls.map(c => [c.base_url, c.allow_external]), [["http://localhost:9000", false]]);
+    assert.deepEqual(calls.map(c => [c.base_url, c.allow_external]), [["localhost", false], ["127.0.0.1:9000", false]]);
 });
 
 test("external destinations are visible and require explicit consent before refresh", async () => {
@@ -135,13 +135,12 @@ test("external destinations are visible and require explicit consent before refr
     node.get("base_url").callback();
     await node.refresh();
     assert.equal(calls, 0);
-    assert.match(node.get("Refresh models").label, /blocked/);
+    assert.match(node.get("model details").value, /blocked/);
     node.get("allow_external").value = true;
     node.get("allow_external").callback();
     assert.match(node.get("allow_external").label, /prompts and images online/);
     await node.refresh();
     assert.equal(calls, 1);
-    assert.match(node.get("Refresh models").label, /ONLINE/);
 });
 
 test("loading a workflow restores an ID absent from initial options", () => {
@@ -162,7 +161,7 @@ test("legacy refresh uses its endpoint and preserves type labels", async () => {
             this.onNodeCreated();
         }
     }
-    for (const method of ["addWidget", "setDirtyCanvas", "get", "refresh"]) LegacyLoader.prototype[method] = Loader.prototype[method];
+    for (const method of ["addWidget", "addCustomWidget", "setDirtyCanvas", "get", "refresh"]) LegacyLoader.prototype[method] = Loader.prototype[method];
     await extension.beforeRegisterNodeDef(LegacyLoader, { name: "AutoCaptionLMStudioCaptioner" });
     fetchResponse = async (url, options) => {
         assert.equal(url, "/autocaption/legacy-models");

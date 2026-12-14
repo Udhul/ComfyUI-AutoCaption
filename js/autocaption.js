@@ -62,6 +62,7 @@ function compactControls(node) {
 const PLACEHOLDER = "(enter model ID)";
 const PLACEHOLDERS = new Set([PLACEHOLDER, "Start LM Studio Server & Refresh", "No LLM or VLM Models Found"]);
 const networkBadges = new WeakMap();
+const localProviders = new Set(["lmstudio", "ollama", "openai_compatible"]);
 
 function widget(node, name) {
     return node.widgets?.find((item) => item.name === name);
@@ -86,9 +87,12 @@ function destination(node, legacy, offline) {
     const linked = node.inputs?.some(input => input.link != null && Object.hasOwn(values, input.name));
     if (linked) return { linked: true, external: values.allow_external && !offline,
         error: "Linked settings · Refresh needs widget values" };
-    const url = legacy ? `http://${values.host}:${values.port}` : values.base_url.trim();
+    let url = legacy ? `http://${values.host}:${values.port}` : values.base_url.trim();
     if (!url && ["openai", "anthropic"].includes(values.provider)) return { error: "Enter a server URL" };
     if (!url) return { label: "Local" };
+    if (localProviders.has(values.provider) && /^(localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?(?:\/.*)?$/i.test(url)) {
+        url = "http://" + url;
+    }
     let host;
     try {
         const parsed = new URL(url);
@@ -105,6 +109,23 @@ function destination(node, legacy, offline) {
     return { label: "⚠ ONLINE", external: true };
 }
 
+function modelDetails(node) {
+    return node.addCustomWidget({
+        type: "autocaption_details", name: "model details", value: "", serialize: false,
+        options: { serialize: false, socketless: true },
+        computeSize: width => [width, 18],
+        draw(ctx, _, width, y, height) {
+            ctx.save();
+            ctx.font = "12px sans-serif";
+            ctx.fillStyle = LiteGraph.WIDGET_TEXT_COLOR;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(this.value, width / 2, y + height / 2, width - 32);
+            ctx.restore();
+        },
+    });
+}
+
 function preserveSelection(node, modelName) {
     const model = widget(node, modelName);
     if (model?.value && !model.options.values.includes(model.value)) {
@@ -112,18 +133,56 @@ function preserveSelection(node, modelName) {
     }
 }
 
-function addSettings(node, event) {
-    const settings = LiteGraph.createNode("AutoCaptionSettings");
+const textTargets = [
+    "PreviewAny", "AutoCaptionShowText", "AutoCaptionJSONExtract", "AutoCaptionTextAdder",
+    "AutoCaptionTextReplacer", "AutoCaptionTextJoiner", "AutoCaptionTextList", "AutoCaptionTextCondition",
+    "AutoCaptionPrintText",
+];
+
+function connectSuggestion(type, node, slot, event, upstream) {
     const graph = node.graph;
-    if (!settings || !graph) return;
+    if (!graph) return;
+    const added = LiteGraph.createNode(type);
+    if (!added) return;
     graph.beforeChange();
     try {
-        settings.pos = [event.canvasX - settings.size[0], event.canvasY - 14];
-        graph.add(settings);
-        settings.connect(0, node, node.findInputSlot("parameters"));
+        added.pos = [event.canvasX - (upstream ? added.size[0] : 0), event.canvasY - 14];
+        graph.add(added);
+        if (upstream) added.connect(0, node, node.findInputSlot(slot.name));
+        else node.connect(node.findOutputSlot(slot.name), added, 0);
     } finally {
         graph.afterChange();
     }
+}
+
+function suggestNodes(menu, { nodeTo, nodeFrom, slotTo, slotFrom, e, afterRerouteId }) {
+    const node = nodeTo ?? nodeFrom;
+    if (!["AutoCaptionGenerate", "AutoCaptionInference"].includes(node?.comfyClass) ||
+        !menu?.addItem || !menu.root || !e || afterRerouteId != null) return;
+    const slot = slotTo ?? slotFrom;
+    const title = menu.root.querySelector(".litemenu-title");
+    if (nodeTo && slot?.name === "model_proxy") {
+        if (title) title.textContent = "Model Connection";
+        const model = menu.root.querySelector('[data-value="AutoCaptionModelLoader"]');
+        if (model) model.textContent = "Model Connection";
+        return;
+    }
+    if (nodeTo ? slot?.name !== "parameters" : !["result", "thinking", "status"].includes(slot?.name)) return;
+    if (title && nodeTo) title.textContent = "Generation Settings | STRING";
+    const types = nodeTo ? ["AutoCaptionSettings"] : textTargets;
+    const entries = Array.from(menu.root.querySelectorAll(".litemenu-entry"));
+    const divider = entries.findLastIndex(item => item.classList.contains("separator"));
+    const before = entries.slice(divider + 1).find(item => !types.includes(item.value) && (!nodeTo || item.value !== "Reroute"));
+    for (const type of types) {
+        const definition = LiteGraph.registered_node_types[type];
+        if (!definition) continue;
+        entries.find(item => item.value === type)?.remove();
+        const label = type === "AutoCaptionShowText" ? "AutoCaption Show Text" : definition.title;
+        const item = menu.addItem(label, { callback: () => connectSuggestion(type, node, slot, e, !!nodeTo) });
+        before?.before(item);
+    }
+    const bounds = menu.root.getBoundingClientRect();
+    if (bounds.bottom > window.innerHeight) menu.root.style.top = Math.max(0, window.innerHeight - bounds.height - 8) + "px";
 }
 
 function restoreControls(node) {
@@ -160,11 +219,7 @@ app.registerExtension({
         if (!showMenu) return;
         canvas.showConnectionMenu = function (options) {
             const menu = showMenu.apply(this, arguments);
-            const { nodeTo, slotTo, e } = options;
-            if (nodeTo?.comfyClass !== "AutoCaptionGenerate" || slotTo?.name !== "parameters" ||
-                !menu?.addItem || !menu.root || !e) return menu;
-            const item = menu.addItem("Generation Settings", { callback: () => addSettings(nodeTo, e) });
-            menu.root.querySelector(".litemenu-entry")?.before(item);
+            suggestNodes(menu, options);
             return menu;
         };
         const connector = canvas.linkConnector;
@@ -175,7 +230,7 @@ app.registerExtension({
             if (node?.comfyClass !== "AutoCaptionGenerate" || toType !== "output" || fromReroute ||
                 fromSlot.name !== "parameters" || fromSlot.link != null) return;
             event.stopImmediatePropagation();
-            addSettings(node, event.detail);
+            connectSuggestion("AutoCaptionSettings", node, fromSlot, event.detail, true);
         }, { capture: true });
     },
     nodeCreated(node) {
@@ -229,11 +284,10 @@ app.registerExtension({
                 node.badges.push(badge);
                 networkBadges.set(node, badge);
             }
-            function report(message, severity = "info") {
-                showCapabilities();
+            function report(message, severity) {
                 app.extensionManager?.toast?.add({severity, summary: "AutoCaption", detail: message, life: 5000});
             }
-            function showCapabilities() {
+            function showCapabilities(message) {
                 const route = destination(node, legacy, offline);
                 if (access) access.label = route.external ? "⚠ Sends prompts and images online" : "Allow external requests";
                 if (badge) {
@@ -241,15 +295,15 @@ app.registerExtension({
                         : route.error ? "Blocked" : route.external ? "⚠ ONLINE" : route.label;
                     badge.bgColor = route.external ? "#a52b23" : route.error ? "#854513" : route.label === "LAN" ? "#285376" : "#205545";
                 }
-                if (route.error) {
-                    refresh.label = route.error;
-                    return;
-                }
                 const current = models.find(item => item.id === model.value);
-                const notes = [route.label, "Refresh models"];
+                const notes = [];
                 if (current?.vision != null) notes.push(current.vision ? "Vision" : "Text only");
-                if (current?.reasoning?.length) notes.push("Reasoning " + current.reasoning.join("/"));
-                refresh.label = notes.join(" · ");
+                if (current?.reasoning?.length) notes.push("Reasoning " + current.reasoning.join(" / "));
+                if (!notes.length && current) notes.push(models.length === 1 ? "1 model available" : models.length + " models available");
+                const hint = PLACEHOLDERS.has(model.value) ? "Refresh to list available models" : "Refresh for model details";
+                details.value = route.error || message || notes.join(" · ") || hint;
+                details.tooltip = details.value;
+                node.setDirtyCanvas(true, true);
             }
             function scheduleRefresh() {
                 clearTimeout(timer);
@@ -258,7 +312,7 @@ app.registerExtension({
                 timer = setTimeout(() => {
                     if (!node.graph || destination(node, false, offline).label !== "Local") return;
                     const { provider } = settings(node, false);
-                    if (["lmstudio", "ollama", "openai_compatible"].includes(provider)) refreshModels(true);
+                    if (localProviders.has(provider)) refreshModels(true);
                 }, 400);
             }
             async function refreshModels(automatic = false) {
@@ -270,13 +324,10 @@ app.registerExtension({
                 activeRequest = controller;
                 const requested = settings(node, legacy);
                 function failed(message) {
-                    if (automatic) {
-                        showCapabilities();
-                        refresh.label += " · Unavailable";
-                    } else report(message, "error");
+                    if (!automatic) report(message, "error");
+                    showCapabilities("Unable to refresh · Check server settings");
                 }
-                refresh.label = "Refreshing models…";
-                node.setDirtyCanvas(true, true);
+                showCapabilities("Checking available models…");
                 try {
                     const response = await api.fetchApi(legacy ? "/autocaption/legacy-models" : "/autocaption/models", {
                         method: "POST",
@@ -304,26 +355,22 @@ app.registerExtension({
                         automaticModel = model.value;
                     }
                     if (!model.options.values.length) model.options.values = [placeholder];
-                    if (automatic) {
-                        showCapabilities();
-                        if (!ids.length) refresh.label += " · No models found";
-                    } else if (!ids.length) report(legacy ? "No models listed in LM Studio." : "No models listed. Enter a manual model ID under Advanced.", "warn");
-                    else if (hasSelection && !ids.includes(selected)) report("Saved model retained. Choose another model to switch.", "warn");
+                    if (!ids.length) showCapabilities(legacy ? "No models listed" : "No models listed · Enter an ID under Advanced");
+                    else if (hasSelection && !ids.includes(selected)) showCapabilities("Saved model retained · Not in this list");
                     else showCapabilities();
                 } catch (error) {
                     if (!controller.signal.aborted && error.name !== "AbortError") {
                         failed("Could not refresh models. Check the ComfyUI connection and try again.");
                     }
-                } finally {
-                    node.setDirtyCanvas(true, true);
                 }
             }
             const refresh = node.addWidget("button", "Refresh models", null, () => refreshModels(), { serialize: false });
             refresh.serialize = false;
+            const details = modelDetails(node);
             refresh.tooltip = "Update the model selector. Loopback servers refresh automatically. Other servers require a click.";
             if (!legacy) {
-                node.widgets.splice(node.widgets.indexOf(refresh), 1);
-                node.widgets.splice(node.widgets.indexOf(model) + 1, 0, refresh);
+                node.widgets.splice(node.widgets.indexOf(refresh), 2);
+                node.widgets.splice(node.widgets.indexOf(model) + 1, 0, refresh, details);
                 if (node.setSize) node.setSize([node.size[0], node.computeSize()[1]]);
             }
             const select = model.callback;
@@ -357,7 +404,6 @@ app.registerExtension({
                     model.options.values = [model.value || placeholder];
                     scheduleRefresh();
                     showCapabilities();
-                    node.setDirtyCanvas(true, true);
                     return result;
                 };
             }

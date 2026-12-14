@@ -56,6 +56,11 @@ def normalize_base_url(provider: str, value: str) -> str:
     if not base_url:
         raise NetworkPolicyError("Enter an explicit server URL for this provider. No public server is selected by default.")
     base_url = base_url.rstrip("/")
+    local = re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(?::([0-9]+))?(/.*)?", base_url, re.I)
+    if local and provider in LOCAL_DEFAULTS:
+        host, port, path = local.groups()
+        port = port or urlsplit(LOCAL_DEFAULTS[provider]).port
+        base_url = f"http://{host}:{port}{path or ''}"
     try:
         parsed = urlsplit(base_url)
         parsed.port

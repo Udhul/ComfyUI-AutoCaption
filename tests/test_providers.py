@@ -262,7 +262,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
     def test_config_urls_have_one_lifecycle_identity(self):
         self.assertEqual(ModelConfig("lmstudio", "http://localhost:1234/api/v1/").base_url,
                          ModelConfig("lmstudio", "http://localhost:1234/v1").base_url)
-        self.assertEqual(ModelConfig("ollama", "http://localhost:11434/api/").base_url,
+        self.assertEqual(ModelConfig("ollama", "127.0.0.1/api/").base_url,
                          ModelConfig("ollama", "http://localhost:11434").base_url)
 
     async def test_ollama_options_vision_and_thinking(self):
@@ -440,8 +440,8 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                 parse_parameters(value)
         self.assertEqual(parse_parameters('{"temperature":null,"top_k":40}'), {"top_k": 40})
 
-    def test_urls_reject_embedded_secrets(self):
-        for value in ("http://user:secret@localhost", "https://host?api_key=secret", "file:///tmp/server"):
+    def test_urls_reject_embedded_secrets_and_ambiguous_hosts(self):
+        for value in ("http://user:secret@localhost", "https://host?api_key=secret", "file:///tmp/server", "localhost@host", "127.0.0.1.example.org"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 Provider(ModelConfig("openai_compatible", value))
 

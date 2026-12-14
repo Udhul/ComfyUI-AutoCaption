@@ -57,7 +57,7 @@ class Generate(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="AutoCaptionGenerate", display_name="Generate / Caption", category="autocaption",
-            description="Generate prompts or caption images. Connect Generation Settings for sampling, templates and JSON output.",
+            description="Generate prompts or caption images. Connect Generation Settings to control sampling, prompt templates and JSON output.",
             search_aliases=["AutoCaption", "LLM", "vision"],
             inputs=[
                 MODEL.Input("model_proxy", display_name="model", tooltip="Connect Model Connection to select the server, model and VRAM policy. Check its destination badge before running."),
@@ -66,8 +66,8 @@ class Generate(io.ComfyNode):
                 io.Int.Input("seed", default=-1, min=-1, max=0xFFFFFFFF, control_after_generate=io.ControlAfterGenerate.fixed,
                              tooltip="Keep -1 fixed for the provider default. Set a seed or randomize to vary jobs. LM Studio seeded requests cannot set reasoning."),
                 io.Image.Input("image", optional=True, tooltip="Optional reference images for a vision model. Leave unconnected for text generation."),
-                io.String.Input("parameters", optional=True, force_input=True,
-                                tooltip="Drag to empty canvas for Generation Settings. Hold Shift for normal link actions, or connect JSON text."),
+                io.String.Input("parameters", display_name="Generation Settings", optional=True, force_input=True,
+                                tooltip="Drag to empty canvas to add Generation Settings. You can also connect a STRING containing JSON settings."),
                 io.String.Input("system_prompt", default="", multiline=True, optional=True, placeholder="Optional System Prompt",
                                 tooltip="Give the model a role, style or rules that apply to every prompt in this batch."),
                 io.Combo.Input("inference_mode", display_name="batch mode", options=["per_input", "per_batch", "grouped"],

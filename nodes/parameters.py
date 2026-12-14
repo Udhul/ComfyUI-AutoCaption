@@ -26,7 +26,7 @@ class GenerationSettings(io.ComfyNode):
                 io.Int.Input("thinking_budget", default=0, min=0, max=1000000, advanced=True),
                 io.String.Input("json_schema", default="", multiline=True, advanced=True),
                 io.String.Input("advanced", default="{}", multiline=True, advanced=True, tooltip="Provider-specific request fields. Reserved routing/message fields cannot be overridden."),
-            ], outputs=[io.String.Output("parameters", tooltip="Reusable JSON settings. Connect to parameters on one or more Generate nodes.")],
+            ], outputs=[io.String.Output("parameters", tooltip="Reusable JSON settings for one or more Generate nodes.")],
         )
 
     @classmethod
@@ -108,7 +108,7 @@ class Settings(io.ComfyNode):
                                 tooltip='Extra request fields, e.g. {"options":{"num_ctx":8192}} for Ollama. Enter the object directly without an advanced wrapper.'),
                 io.Boolean.Input("drop_unsupported", optional=True, display_name="skip unsupported settings", default=True,
                                  advanced=True, tooltip="Skip unsupported options and report them in status. Allow one correction after an explicit parameter rejection. Turn off to fail instead. Output limits and schemas are preserved."),
-            ], outputs=[io.String.Output("parameters", tooltip="Reusable JSON settings. Connect to parameters on one or more Generate nodes.")],
+            ], outputs=[io.String.Output("parameters", display_name="Generation Settings", tooltip="Reusable JSON settings for one or more Generate nodes.")],
         )
 
     @classmethod

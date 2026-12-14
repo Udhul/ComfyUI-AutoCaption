@@ -28,10 +28,11 @@ See [development](docs/development.md) for the parent framework and tests.
    models** for other servers or **Advanced → manual model ID**.
 2. Connect **Generate / Caption**, enter a prompt and optionally connect an image.
    Leave seed fixed at `-1` for server defaults. Change the seed or prompt for a new job.
-3. Drag `parameters` onto empty canvas for **Generation Settings**. This optional
-   node holds temperature, reasoning, output format and [other controls](docs/providers.md).
-4. Connect `result` to **Show Text**, a dataset saver or a STRING consumer.
-   `thinking` and per-item JSON `status` are separate outputs.
+3. Drag from **Generation Settings** on Generate onto empty canvas to add
+   temperature, reasoning, output format and [other controls](docs/providers.md).
+4. Drag from `result`, `thinking` or `status` to add **Preview as Text** or
+   **AutoCaption Show Text**. Connect `result` to a dataset saver or another
+   STRING input. Each `status` entry contains JSON for one item.
 
 **Check the destination badge before queuing a workflow.** External requests
 require an explicit server URL and **Allow external requests**. A red **ONLINE**

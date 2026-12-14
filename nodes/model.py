@@ -35,7 +35,7 @@ class ModelLoader(io.ComfyNode):
             inputs=[
                 io.Combo.Input("provider", options=list(DEFAULT_KEY_ENVS), default="lmstudio",
                                tooltip="Select the server API. Loopback model lists refresh automatically. Other servers require Refresh models."),
-                io.String.Input("base_url", display_name="server URL", default="", tooltip="Blank uses loopback for local providers. OpenAI and Anthropic require an explicit URL. Use a private LAN IP to avoid DNS."),
+                io.String.Input("base_url", display_name="server URL", default="", tooltip="Leave blank or enter localhost or 127.0.0.1 for the local default port. Include a custom port if needed, e.g. localhost:8080. Other servers require a full HTTP(S) URL."),
                 io.Combo.Input("model", options=[MODEL_PLACEHOLDER], default=MODEL_PLACEHOLDER,
                                tooltip="Choose a model from this server or enter its ID under Advanced. Refresh preserves a saved selection."),
                 io.String.Input("model_override", display_name="manual model ID", advanced=True, default="", tooltip="Manual model ID; overrides the dropdown and works when discovery is unavailable."),

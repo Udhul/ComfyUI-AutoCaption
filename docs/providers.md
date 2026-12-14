@@ -11,7 +11,7 @@ can itself forward requests.
 | Local | Loopback. `localhost` connects directly to `127.0.0.1`. |
 | LAN | Private IP literal in `10/8`, `172.16/12`, `192.168/16` or IPv6 `fc00::/7`. |
 | ONLINE | Public IP or any other hostname, including LAN names that need DNS. |
-| Blocked | Check the message on the refresh button. |
+| Blocked | Read the message below **Refresh models**. |
 
 Online access requires an explicit URL and **Allow external requests**. That
 switch is saved in the workflow. Linked inputs can change at execution, so
@@ -29,7 +29,9 @@ does not follow HTTP redirects or read `.netrc`.
 
 Use a **server environment variable name** in `api_key_env`. Never paste secrets
 into workflow fields. Use HTTPS for external servers. Blank server URLs select
-loopback only for the local adapters.
+loopback only for the local adapters. These also accept `localhost`, `127.0.0.1`
+or `[::1]` without a scheme. They use HTTP and the provider's default port
+unless you specify a port, for example `localhost:8080`.
 
 | Provider | Server URL | Default variable | API |
 | --- | --- | --- | --- |
@@ -46,9 +48,9 @@ requires loopback without a proxy and lacks token support.
 
 ## Generation parameters
 
-Drag Generate's `parameters` socket onto empty canvas for **Generation Settings**.
-Hold Shift for the usual link menu. To keep parameters when importing API graphs, link a settings or STRING node.
-A JSON STRING can contain a simple object such as
+Drag from **Generation Settings** on Generate onto empty canvas to add the
+settings node. The API input remains `parameters`. To preserve settings when
+importing API graphs, link a settings node or a STRING containing JSON such as
 `{"temperature":0.4,"max_tokens":2048,"prompt_template":"Describe {prompt}"}`.
 
 - Seed `-1` on Generate uses the JSON seed or provider default. A fixed seed
