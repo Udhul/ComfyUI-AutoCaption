@@ -28,7 +28,7 @@ function compactControls(node) {
         node.setDirtyCanvas(true, true);
     }, { serialize: false, surfaces: { canvas: "shown", vueNode: "never", panel: "never" } });
     if (toggle) toggle.serialize = false;
-    for (const name of ["lifecycle", "on_error", "reasoning"]) {
+    for (const name of ["lifecycle", "on_error"]) {
         const input = widget(node, name);
         if (!input) continue;
         const change = input.callback;
@@ -45,7 +45,6 @@ function compactControls(node) {
             let visible = always || node.showAdvanced;
             if (control.name === "fallback_text") visible &&= widget(node, "on_error").value === "continue";
             if (control.name === "load_options" && !control.value) visible &&= widget(node, "lifecycle").value === "managed";
-            if (control.name === "thinking_budget" && !control.value) visible &&= ["default", "on"].includes(widget(node, "reasoning").value);
             control.visibility.surfaces.canvas = visible ? "shown" : "never";
         }
     }

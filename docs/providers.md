@@ -93,7 +93,7 @@ automatic unloading can target it.
 | Ollama | `think` and `format` | Per-request `options` including seed and stop. |
 | OpenAI-compatible | `reasoning_effort` and `response_format` | Server-dependent. |
 
-Use **reasoning** across providers. The optional **thinking budget** maps to
+Use **reasoning** across providers. The optional **Max reasoning tokens** setting maps to
 manual thinking on supported Anthropic models. Choose `default` or `on` with at
 least 1,024 tokens and less than `max_tokens` (default 4,096). Other adapters
 lack a separate token budget.

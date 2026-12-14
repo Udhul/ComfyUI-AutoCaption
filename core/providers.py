@@ -293,7 +293,7 @@ def generation_route(provider, params):
     if provider == "anthropic" and "thinking_budget" in params:
         budget = params["thinking_budget"]
         if reasoning not in ("default", "on"):
-            raise ValueError("For a manual thinking budget choose default or on, or clear the budget to use effort.")
+            raise ValueError("Choose default or on for manual reasoning, or set Max reasoning tokens to 0 to use effort.")
         if budget < 1024 or budget >= params.get("max_tokens", params.get("max_output_tokens", 4096)):
             raise ValueError("Anthropic thinking_budget must be at least 1024 and smaller than max_tokens (default 4096).")
     if provider != "lmstudio":
