@@ -60,8 +60,13 @@ network address. A red **ONLINE** badge means prompts and images can leave your
 network. The badge identifies the first server, which may forward requests.
 
 Only local adapters on loopback refresh automatically. External requests require
-a full server URL and **Allow external requests**. ComfyUI `--offline` or
-`--disable-api-nodes` blocks them even when the workflow enables them.
+a full server URL and **Allow external requests**. AutoCaption blocks external
+requests when ComfyUI runs with `--offline`, even if a workflow enables them.
+ComfyUI treats `--disable-api-nodes` as a deprecated alias for `--offline`.
+
+To disable only ComfyUI's paid partner nodes while keeping your own external
+provider available, use `--disable-partner-nodes` alone.
+
 Use an environment variable name for credentials. Never paste an API key into
 a workflow. See [provider URLs and credentials](docs/providers.md#credentials).
 

@@ -19,9 +19,14 @@ the badge warns when online access is possible. New connections and server
 edits refresh loopback model lists automatically for local adapters. LAN and
 external servers require **Refresh models**. Saved IDs survive failed refreshes.
 
-ComfyUI `--offline` or `--disable-api-nodes` blocks external discovery, generation
-and model management before DNS, even with the switch on. `--disable-partner-nodes`
-alone disables ComfyUI partner nodes. Local and LAN HTTP requests bypass proxies.
+[ComfyUI's launch flags](https://github.com/Comfy-Org/ComfyUI/blob/v0.42.1/comfy/cli_args.py)
+distinguish paid partner nodes from offline mode. `--disable-partner-nodes` alone
+leaves AutoCaption's connection choices available. `--disable-api-nodes` is a
+deprecated alias for `--offline`. ComfyUI restricts the frontend and disables
+partner nodes in offline mode. AutoCaption also blocks external discovery,
+generation and model management before DNS, even with the switch on.
+
+Local and LAN HTTP requests bypass proxies.
 External HTTP requests honor environment proxies and `NO_PROXY`. AutoCaption
 does not follow HTTP redirects or read `.netrc`.
 
