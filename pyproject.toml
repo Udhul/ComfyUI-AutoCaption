@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "comfyui-autocaption"
+version = "2.2.0"
+description = "Reusable captioning and text generation nodes for ComfyUI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["aiohttp>=3.14.4,<4", "requests>=2.33.0,<3"]
+
+[project.optional-dependencies]
+legacy = ["lmstudio>=1,<2"]
+
+[project.urls]
+Repository = "https://github.com/Udhul/ComfyUI-AutoCaption"
+Documentation = "https://github.com/Udhul/ComfyUI-AutoCaption#readme"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2", "ruff>=0.11,<1", "tomli>=2; python_version < '3.11'"]
+
+[tool.setuptools]
+include-package-data = false
+packages = ["comfyui_autocaption", "comfyui_autocaption.core", "comfyui_autocaption.nodes", "comfyui_autocaption.nodes.legacy"]
+package-dir = {comfyui_autocaption = "."}
+
+[tool.setuptools.package-data]
+comfyui_autocaption = ["js/*.js", "lms_config.ini"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

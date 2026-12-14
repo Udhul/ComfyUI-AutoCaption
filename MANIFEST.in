@@ -1,0 +1,5 @@
+include AGENTS.md README.md requirements.txt test-with-comfy.sh
+recursive-include docs *.md *.png
+recursive-include examples *.md *.json *.yaml.example
+recursive-include scripts *.py *.sh
+recursive-include tests *.py *.mjs

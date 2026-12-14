@@ -1,0 +1,10 @@
+# Merge this block into ComfyUI/extra_model_paths.yaml and restart ComfyUI.
+# Or pass this edited file using --extra-model-paths-config.
+# Use the EXISTING local model tree, not a new copy of its files.
+# Windows example: D:/Models/LLM
+# HF cache example: /data/huggingface/hub/models--Qwen--Qwen3-4B
+# The registered tree must include shard symlink targets (e.g. snapshots + blobs).
+shared_language_models:
+  base_path: /absolute/path/to/existing/language-models
+  text_encoders: |
+    .

@@ -1,0 +1,136 @@
+{
+  "llm": {
+    "class_type": "AutoCaptionModelLoader",
+    "inputs": {
+      "provider": "lmstudio",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "your-llm-model-id",
+      "model_override": "",
+      "api_key_env": "",
+      "vision_only": false,
+      "lifecycle": "managed",
+      "load_options": "{}",
+      "timeout": 120,
+      "unload_after_execution": true
+    }
+  },
+  "reference_1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "reference1.png"
+    }
+  },
+  "reference_2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "reference2.png"
+    }
+  },
+  "reference_3": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "reference3.png"
+    }
+  },
+  "reference_4": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "reference4.png"
+    }
+  },
+  "reference_5": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "reference5.png"
+    }
+  },
+  "group_a": {
+    "class_type": "BatchImagesNode",
+    "inputs": {
+      "images.image0": [
+        "reference_1",
+        0
+      ],
+      "images.image1": [
+        "reference_2",
+        0
+      ]
+    }
+  },
+  "group_b": {
+    "class_type": "BatchImagesNode",
+    "inputs": {
+      "images.image0": [
+        "reference_3",
+        0
+      ],
+      "images.image1": [
+        "reference_4",
+        0
+      ],
+      "images.image2": [
+        "reference_5",
+        0
+      ]
+    }
+  },
+  "groups": {
+    "class_type": "AutoCaptionBatchCreatorExpanding",
+    "inputs": {
+      "inputs.input0": [
+        "group_a",
+        0
+      ],
+      "inputs.input1": [
+        "group_b",
+        0
+      ]
+    }
+  },
+  "instructions": {
+    "class_type": "AutoCaptionTextList",
+    "inputs": {
+      "text": "Compare these two references and describe their shared style.\nCombine these three references into one coherent scene description.",
+      "format": "lines",
+      "skip_empty": true
+    }
+  },
+  "describe": {
+    "class_type": "AutoCaptionGenerate",
+    "inputs": {
+      "model_proxy": [
+        "llm",
+        0
+      ],
+      "prompt": [
+        "instructions",
+        0
+      ],
+      "seed": -1,
+      "system_prompt": "Return only the requested prompt text; no preface or analysis.",
+      "image": [
+        "groups",
+        0
+      ],
+      "inference_mode": "per_batch"
+    }
+  },
+  "show": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": [
+        "describe",
+        0
+      ]
+    }
+  },
+  "status": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": [
+        "describe",
+        2
+      ]
+    }
+  }
+}

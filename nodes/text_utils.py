@@ -1,14 +1,32 @@
 from comfy_api.latest import io
-from .cache_utils import hash_inputs
+from comfy_execution.graph_utils import ExecutionBlocker
 
 
 def _normalize_list(value):
-    if isinstance(value, list) and len(value) == 1:
-        inner = value[0]
-        if isinstance(inner, (list, tuple)):
-            return inner
-    return value if isinstance(value, list) else [value]
+    """Flatten text lists while preserving order and ignoring absent inputs."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _normalize_list(item)]
+    return [str(value)]
 
+
+def _scalar(value, default=""):
+    """Read one join separator without silently discarding linked values."""
+    if isinstance(value, (list, tuple)):
+        if len(value) > 1:
+            raise ValueError("Text Joiner accepts one separator for the whole text list.")
+        return value[0] if value else default
+    return default if value is None else value
+
+
+def _broadcast_text_inputs(*values):
+    """Repeat the final item of shorter lists, matching ComfyUI list scheduling."""
+    inputs = [_normalize_list(value) for value in values]
+    if not all(inputs):
+        return []
+    return [tuple(items[min(index, len(items) - 1)] for items in inputs)
+            for index in range(max(map(len, inputs)))]
 
 
 class TextAdder(io.ComfyNode):
@@ -20,7 +38,7 @@ class TextAdder(io.ComfyNode):
             node_id="AutoCaptionTextAdder",
             display_name="Text Adder",
             category="autocaption/text & utils",
-            description="Adds prefix and postfix text.",
+            description="Adds prefix and postfix text. Batched inputs pair by index and repeat their final item when shorter.",
             inputs=[
                 io.String.Input("text"),
                 io.String.Input("prefix", multiline=True, default=""),
@@ -34,15 +52,9 @@ class TextAdder(io.ComfyNode):
 
     @classmethod
     def execute(cls, text, prefix, postfix) -> io.NodeOutput:
-        prefix_value = prefix[0] if isinstance(prefix, list) else prefix
-        postfix_value = postfix[0] if isinstance(postfix, list) else postfix
-        items = _normalize_list(text)
-        result = [f"{prefix_value}{item}{postfix_value}" for item in items]
-        return io.NodeOutput(result)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("text"), kwargs.get("prefix"), kwargs.get("postfix"))
+        result = [f"{before}{item}{after}" for item, before, after in
+                  _broadcast_text_inputs(text, prefix, postfix)]
+        return io.NodeOutput(result or [ExecutionBlocker(None)])
 
 
 class TextReplacer(io.ComfyNode):
@@ -54,7 +66,7 @@ class TextReplacer(io.ComfyNode):
             node_id="AutoCaptionTextReplacer",
             display_name="Text Replacer",
             category="autocaption/text & utils",
-            description="Find and replace text inside strings.",
+            description="Find and replace text. Batched text, find, and replace values pair by index and repeat the final item when shorter.",
             inputs=[
                 io.String.Input("text"),
                 io.String.Input("find", multiline=True, default=""),
@@ -68,15 +80,9 @@ class TextReplacer(io.ComfyNode):
 
     @classmethod
     def execute(cls, text, find, replace) -> io.NodeOutput:
-        find_value = find[0] if isinstance(find, list) else find
-        replace_value = replace[0] if isinstance(replace, list) else replace
-        items = _normalize_list(text)
-        result = [item.replace(find_value, replace_value) for item in items]
-        return io.NodeOutput(result)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("text"), kwargs.get("find"), kwargs.get("replace"))
+        result = [item.replace(find_value, replacement) for item, find_value, replacement in
+                  _broadcast_text_inputs(text, find, replace)]
+        return io.NodeOutput(result or [ExecutionBlocker(None)])
 
 
 class ShowText(io.ComfyNode):
@@ -109,20 +115,7 @@ class ShowText(io.ComfyNode):
 
     @classmethod
     def execute(cls, text) -> io.NodeOutput:
-        # Normalize input into a flat list of strings
-        text_items = []
-        for item in _normalize_list(text):
-            if isinstance(item, list):
-                text_items.extend(item)
-            else:
-                text_items.append(str(item))
-
-        # Send to UI
-        return io.NodeOutput(ui={"text": text_items})
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("text"))
+        return io.NodeOutput(ui={"text": _normalize_list(text)})
 
 
 class TextJoiner(io.ComfyNode):
@@ -152,16 +145,6 @@ class TextJoiner(io.ComfyNode):
 
     @classmethod
     def execute(cls, texts, separator) -> io.NodeOutput:
-        sep_value = separator[0] if isinstance(separator, list) else separator
-        items = []
-        for item in _normalize_list(texts):
-            if isinstance(item, list):
-                items.extend(item)
-            else:
-                items.append(item)
-        joined = sep_value.join(items)
+        sep_value = _scalar(separator)
+        joined = sep_value.join(_normalize_list(texts))
         return io.NodeOutput(joined)
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        return hash_inputs(kwargs.get("texts"), kwargs.get("separator"))

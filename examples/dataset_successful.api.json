@@ -1,0 +1,158 @@
+{
+  "connection": {
+    "class_type": "AutoCaptionModelLoader",
+    "inputs": {
+      "provider": "lmstudio",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "your-model-id",
+      "model_override": "",
+      "api_key_env": "",
+      "vision_only": false,
+      "lifecycle": "server_default",
+      "load_options": "{}",
+      "timeout": 120,
+      "unload_after_execution": true
+    }
+  },
+  "dataset": {
+    "class_type": "AutoCaptionLoadDataset",
+    "inputs": {
+      "folder": "dataset",
+      "recursive": true,
+      "caption_format": "txt",
+      "skip_captioned": false,
+      "batch_size": 16,
+      "batch_index": 0
+    }
+  },
+  "generate": {
+    "class_type": "AutoCaptionGenerate",
+    "inputs": {
+      "model_proxy": [
+        "connection",
+        0
+      ],
+      "prompt": "Describe this image in one paragraph.",
+      "seed": -1,
+      "image": [
+        "dataset",
+        0
+      ],
+      "on_error": "continue",
+      "fallback_text": ""
+    }
+  },
+  "status_value": {
+    "class_type": "AutoCaptionJSONExtract",
+    "inputs": {
+      "text": [
+        "generate",
+        2
+      ],
+      "pointer": "/ok",
+      "on_missing": "error",
+      "default_value": ""
+    }
+  },
+  "success": {
+    "class_type": "AutoCaptionTextCondition",
+    "inputs": {
+      "text": [
+        "status_value",
+        0
+      ],
+      "pattern": "true",
+      "operation": "equals",
+      "case_sensitive": true
+    }
+  },
+  "indices": {
+    "class_type": "AutoCaptionMatchingIndices",
+    "inputs": {
+      "matches": [
+        "success",
+        0
+      ]
+    }
+  },
+  "captions": {
+    "class_type": "AutoCaptionListItemSelector",
+    "inputs": {
+      "input_data": [
+        "generate",
+        0
+      ],
+      "index": [
+        "indices",
+        0
+      ],
+      "out_of_range": "error"
+    }
+  },
+  "filenames": {
+    "class_type": "AutoCaptionListItemSelector",
+    "inputs": {
+      "input_data": [
+        "dataset",
+        1
+      ],
+      "index": [
+        "indices",
+        0
+      ],
+      "out_of_range": "error"
+    }
+  },
+  "images": {
+    "class_type": "AutoCaptionListItemSelector",
+    "inputs": {
+      "input_data": [
+        "dataset",
+        0
+      ],
+      "index": [
+        "indices",
+        0
+      ],
+      "out_of_range": "error"
+    }
+  },
+  "save": {
+    "class_type": "AutoCaptionSaveDataset",
+    "inputs": {
+      "filenames": [
+        "filenames",
+        0
+      ],
+      "captions": [
+        "captions",
+        0
+      ],
+      "images": [
+        "images",
+        0
+      ],
+      "folder": "captioned-successes",
+      "caption_format": "txt",
+      "overwrite": false
+    }
+  },
+  "show_status": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": [
+        "generate",
+        2
+      ]
+    }
+  },
+  "show_saved": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": [
+        "save",
+        1
+      ]
+    }
+  }
+}

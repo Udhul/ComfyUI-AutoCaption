@@ -1,0 +1,259 @@
+{
+  "llm": {
+    "class_type": "AutoCaptionModelLoader",
+    "inputs": {
+      "provider": "lmstudio",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "your-llm-model-id",
+      "model_override": "",
+      "api_key_env": "",
+      "vision_only": false,
+      "lifecycle": "managed",
+      "load_options": "{}",
+      "timeout": 120
+    }
+  },
+  "ideas": {
+    "class_type": "AutoCaptionTextList",
+    "inputs": {
+      "text": "A fox beneath northern lights\nA glass greenhouse after rain",
+      "format": "lines",
+      "skip_empty": true
+    }
+  },
+  "draft": {
+    "class_type": "AutoCaptionGenerate",
+    "inputs": {
+      "model_proxy": [
+        "llm",
+        0
+      ],
+      "prompt": [
+        "ideas",
+        0
+      ],
+      "seed": -1,
+      "system_prompt": "Return only the requested prompt text; no preface or analysis.",
+      "parameters": [
+        "draft_settings",
+        0
+      ]
+    }
+  },
+  "critique_prompt": {
+    "class_type": "StringFormat",
+    "inputs": {
+      "values.a": [
+        "ideas",
+        0
+      ],
+      "values.b": [
+        "draft",
+        0
+      ],
+      "f_string": "Original request: {a}\nDraft: {b}\nCritique only concrete omissions or contradictions. Be brief."
+    }
+  },
+  "critique": {
+    "class_type": "AutoCaptionGenerate",
+    "inputs": {
+      "model_proxy": [
+        "llm",
+        0
+      ],
+      "prompt": [
+        "critique_prompt",
+        0
+      ],
+      "seed": -1,
+      "system_prompt": "Return only the requested prompt text; no preface or analysis."
+    }
+  },
+  "revision_prompt": {
+    "class_type": "StringFormat",
+    "inputs": {
+      "values.a": [
+        "ideas",
+        0
+      ],
+      "values.b": [
+        "draft",
+        0
+      ],
+      "values.c": [
+        "critique",
+        0
+      ],
+      "f_string": "Original request: {a}\nDraft: {b}\nCritique: {c}\nReturn JSON with positive and negative diffusion prompts. Preserve the original request; fix useful issues from the critique."
+    }
+  },
+  "refine": {
+    "class_type": "AutoCaptionGenerate",
+    "inputs": {
+      "model_proxy": [
+        "llm",
+        0
+      ],
+      "prompt": [
+        "revision_prompt",
+        0
+      ],
+      "seed": -1,
+      "system_prompt": "Return only the requested prompt text; no preface or analysis.",
+      "parameters": [
+        "structured",
+        0
+      ]
+    }
+  },
+  "positive": {
+    "class_type": "AutoCaptionJSONExtract",
+    "inputs": {
+      "text": [
+        "release",
+        0
+      ],
+      "pointer": "/positive",
+      "on_missing": "error",
+      "default_value": ""
+    }
+  },
+  "negative": {
+    "class_type": "AutoCaptionJSONExtract",
+    "inputs": {
+      "text": [
+        "release",
+        0
+      ],
+      "pointer": "/negative",
+      "on_missing": "error",
+      "default_value": ""
+    }
+  },
+  "checkpoint": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "your-sd15-checkpoint.safetensors"
+    }
+  },
+  "positive_encode": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "checkpoint",
+        1
+      ],
+      "text": [
+        "positive",
+        0
+      ]
+    }
+  },
+  "negative_encode": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "checkpoint",
+        1
+      ],
+      "text": [
+        "negative",
+        0
+      ]
+    }
+  },
+  "latent": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": 512,
+      "height": 512,
+      "batch_size": 1
+    }
+  },
+  "sample": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "checkpoint",
+        0
+      ],
+      "positive": [
+        "positive_encode",
+        0
+      ],
+      "negative": [
+        "negative_encode",
+        0
+      ],
+      "latent_image": [
+        "latent",
+        0
+      ],
+      "seed": 0,
+      "steps": 20,
+      "cfg": 7.0,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 1.0
+    }
+  },
+  "decode": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "sample",
+        0
+      ],
+      "vae": [
+        "checkpoint",
+        2
+      ]
+    }
+  },
+  "save": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "decode",
+        0
+      ],
+      "filename_prefix": "AutoCaption/refined"
+    }
+  },
+  "review": {
+    "class_type": "AutoCaptionShowText",
+    "inputs": {
+      "text": [
+        "release",
+        0
+      ]
+    }
+  },
+  "release": {
+    "class_type": "AutoCaptionUnloadModel",
+    "inputs": {
+      "model_proxy": [
+        "llm",
+        0
+      ],
+      "text": [
+        "refine",
+        0
+      ]
+    }
+  },
+  "structured": {
+    "class_type": "AutoCaptionSettings",
+    "inputs": {
+      "max_tokens": 1024,
+      "output": "json_schema",
+      "output.schema": "{\"type\": \"object\", \"properties\": {\"positive\": {\"type\": \"string\"}, \"negative\": {\"type\": \"string\"}}, \"required\": [\"positive\", \"negative\"], \"additionalProperties\": false}"
+    }
+  },
+  "draft_settings": {
+    "class_type": "AutoCaptionSettings",
+    "inputs": {
+      "prompt_template": "Expand this image idea into a concrete visual prompt while preserving its intent: {prompt}"
+    }
+  }
+}

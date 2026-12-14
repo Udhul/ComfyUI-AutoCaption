@@ -1,2 +1,3 @@
-requests
-lmstudio
+# ComfyUI supplies torch, numpy and Pillow. Legacy SDK support: install .[legacy].
+aiohttp>=3.14.4,<4
+requests>=2.33.0,<3
