@@ -151,7 +151,7 @@ def test_legacy_discovery_preserves_model_labels(monkeypatch):
     response = asyncio.run(discovery.discover_legacy_models(Request({"host": "localhost", "port": 1235})))
     assert response.status == 200
     assert [model["id"] for model in json.loads(response.text)["models"]] == ["vision [vlm]", "text [llm]"]
-    assert configs[0].base_url == "http://localhost:1235/api/v0"
+    assert configs[0].base_url == "http://127.0.0.1:1235/api/v0"
 
 
 @pytest.mark.parametrize("payload", [{"host": "user:secret@host"}, {"host": "host/path"}, {"port": 0}, {"port": True}])

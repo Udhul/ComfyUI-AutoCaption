@@ -424,6 +424,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         for value in ("[1]", '{"temperature":NaN}', {"top_p": 2}, {"top_k": 1.5},
                       {"advanced": {"model": "other"}}, {"advanced": {"stream": True}},
                       {"max_tokens": 64, "advanced": {"max_output_tokens": 2}},
+                      {"json_schema": {"type": "object"}, "advanced": {"text": {"format": {}}}},
                       {"temperature": 0.1, "advanced": {"options": {"temperature": 1}}},
                       {"advanced": {"tools": []}}, {"unknown": 1}, {"max_tokens": 3, "max_output_tokens": 4}):
             with self.subTest(value=value), self.assertRaises(ValueError):

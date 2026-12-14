@@ -121,7 +121,7 @@ class ModelConfig:
         if not isinstance(self.api_key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}|", self.api_key_env):
             raise ValueError("API key setting must name an environment variable, not contain a secret.")
         url = normalize_base_url(self.provider, self.base_url)
-        check_destination(url, self.allow_external)
+        url = check_destination(url, self.allow_external)
         object.__setattr__(self, "base_url", url)
         object.__setattr__(self, "model", self.model.strip())
         object.__setattr__(self, "load_options", options)
@@ -245,12 +245,20 @@ def parse_parameters(value: dict | str | None, **overrides) -> dict:
         raise ValueError(f"advanced cannot override request routing or content: {', '.join(sorted(forbidden))}.")
     if "options" in advanced and not isinstance(advanced["options"], dict):
         raise ValueError("advanced.options must be a JSON object.")
+    if "advanced" in advanced:
+        raise ValueError("Paste only the extra request fields in provider JSON, without an advanced wrapper.")
     fields = advanced.keys() | advanced.get("options", {}).keys()
     conflicts = fields.intersection(result)
     for aliases in ({"max_tokens", "max_output_tokens", "num_predict", "max_completion_tokens"},
                     {"json_schema", "format", "response_format"}, {"reasoning", "reasoning_effort", "think", "thinking"}):
         if aliases.intersection(result):
             conflicts.update(aliases.intersection(fields))
+    for key in ("text", "output_config"):
+        if key in advanced and "json_schema" in result and (
+                not isinstance(advanced[key], dict) or "format" in advanced[key]):
+            conflicts.add(key)
+    if "reasoning" in result and "effort" in _mapping(advanced.get("output_config")):
+        conflicts.add("output_config.effort")
     if conflicts:
         raise ValueError(f"Set {', '.join(sorted(conflicts))} only once. Remove the duplicate from advanced.")
     try:

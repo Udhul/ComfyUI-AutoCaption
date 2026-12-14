@@ -484,7 +484,7 @@ async def test_ollama_completed_request_failure_still_unloads_the_used_model(bac
     assert backend.events == [("unload", "test")]
 
 
-@pytest.mark.parametrize("second_url", ["http://localhost:1234/v1", "http://localhost:1234/api/v1/"])
+@pytest.mark.parametrize("second_url", ["http://localhost:1234/v1", "http://127.0.0.1:1234/api/v1/"])
 async def test_endpoint_aliases_keep_whole_batches_and_cleanup_serialized(backend, monkeypatch, second_url):
     started, release = asyncio.Event(), asyncio.Event()
     generate = backend.generate
