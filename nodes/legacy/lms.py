@@ -3,6 +3,8 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
+from urllib.parse import urlsplit
+from urllib.request import getproxies
 import re
 import atexit
 
@@ -12,7 +14,8 @@ import requests
 
 from comfy_api.latest import io
 from ...core.images import image_data_url, image_items
-from ...core.http import bearer_headers, environment_proxy
+from ...core.http import bearer_headers, check_destination, environment_proxy, local_host
+from ..model import external_access_input
 from ...core.json_utils import parse_json
 
 logger = logging.getLogger(__name__)
@@ -220,6 +223,7 @@ class LMStudioCaptioner(io.ComfyNode):
                     display_name="Offload LM Studio Model After",
                     tooltip="Offload the LM Studio model after the request completes to free VRAM.",
                 ),
+                external_access_input(),
             ],
             outputs=[
                 io.String.Output("captions", is_output_list=True),
@@ -295,6 +299,7 @@ class LMStudioCaptioner(io.ComfyNode):
         inference_mode,
         unique_id=None,
         IMAGE=None,
+        allow_external=False,
     ) -> io.NodeOutput:
         host = _coerce_scalar(host)
         host = host.strip() if isinstance(host, str) else host
@@ -304,10 +309,11 @@ class LMStudioCaptioner(io.ComfyNode):
         unload_model = _coerce_scalar(unload_model)
         offload_models = _coerce_scalar(offload_models)
         inference_mode = _coerce_scalar(inference_mode)
-        base_url = _get_base_url(host, port)
-        # Validate credentials before saving configuration or releasing local models.
-        bearer_headers("LM_API_TOKEN")
-        save_config_settings(host, port)
+        allow_external = _coerce_scalar(allow_external)
+        base_url = check_destination(_get_base_url(host, port), allow_external)
+        if local_host(urlsplit(base_url).hostname):
+            bearer_headers("LM_API_TOKEN")
+            save_config_settings(host, port)
 
         model_value = _coerce_scalar(model_name)
         model_name, model_type = _extract_model_metadata(model_value)
@@ -346,7 +352,7 @@ class LMStudioCaptioner(io.ComfyNode):
                         "temperature": temperature,
                         "seed": seed,
                     }
-                    response = cls._post_with_interrupt(f"{base_url}/chat/completions", payload)
+                    response = cls._post_with_interrupt(f"{base_url}/chat/completions", payload, allow_external)
                     request_completed = True
                     # A proxy may have stopped waiting while the model still runs.
                     status = getattr(response, "status_code", 200)
@@ -385,7 +391,7 @@ class LMStudioCaptioner(io.ComfyNode):
         return io.NodeOutput(results)
 
     @classmethod
-    def _post_with_interrupt(cls, url: str, payload: dict):
+    def _post_with_interrupt(cls, url: str, payload: dict, allow_external=False):
         """Finish a bounded legacy request before allowing cleanup to unload its model.
 
         A detached request thread would continue generation after cancellation and
@@ -394,7 +400,8 @@ class LMStudioCaptioner(io.ComfyNode):
         checks its completion status before propagating a later interruption.
         """
         model_management.throw_exception_if_processing_interrupted()
-        headers = bearer_headers("LM_API_TOKEN")
+        url = check_destination(url, allow_external)
+        headers = bearer_headers("LM_API_TOKEN") if local_host(urlsplit(url).hostname) else {}
         proxy = environment_proxy(url)
         with requests.Session() as session:
             session.trust_env = False
@@ -500,7 +507,10 @@ class LMStudioCaptioner(io.ComfyNode):
             logger.info("LMS: Skipping unload for remote host.")
             return
         try:
-            client = get_lms_client(host, port)
+            if getproxies().keys() & {"http", "https", "all", "ws", "wss"}:
+                logger.warning("LMS: Skipping legacy SDK unload because a proxy is configured. Use Model Connection for direct local unloading.")
+                return
+            client = get_lms_client("127.0.0.1", port)
             with silence_lms_logs():
                 client.llm.unload(model_name)
             logger.info("LMS: Unloaded model %s via SDK fallback.", model_name)

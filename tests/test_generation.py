@@ -93,7 +93,7 @@ async def test_shared_memory_policy_preflights_all_items_then_releases_once(back
 
 
 async def test_remote_default_never_releases_local_memory(backend):
-    result = await Inference.execute(handle("openai", "server_default"), "hello", unload_after_execution=True)
+    result = await Inference.execute(handle("openai", "server_default", base_url="http://127.0.0.1"), "hello", unload_after_execution=True)
     assert len(backend.events) == 1
     assert backend.events[0][0] == "generate"
     assert "no model load/unload API" in json.loads(result.result[2][0])["warnings"][0]

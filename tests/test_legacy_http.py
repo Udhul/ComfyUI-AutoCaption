@@ -21,7 +21,7 @@ async def http_server(handler):
 
 
 @pytest.mark.parametrize("token,expected", [("", None), ("selected-token", "Bearer selected-token")])
-async def test_legacy_http_ignores_netrc_and_preserves_no_proxy(monkeypatch, tmp_path, token, expected):
+async def test_legacy_local_http_bypasses_proxies_and_netrc(monkeypatch, tmp_path, token, expected):
     observed = []
 
     async def response(request):
@@ -35,7 +35,7 @@ async def test_legacy_http_ignores_netrc_and_preserves_no_proxy(monkeypatch, tmp
     for key in ("HTTP_PROXY", "http_proxy"):
         monkeypatch.setenv(key, "http://127.0.0.1:9")
     for key in ("NO_PROXY", "no_proxy"):
-        monkeypatch.setenv(key, "127.0.0.1")
+        monkeypatch.setenv(key, "")
     async with http_server(response) as url:
         result = await asyncio.to_thread(lms.LMStudioCaptioner._post_with_interrupt,
                                          url + "/api/v0/chat/completions", {"model": "fixture"})
@@ -43,7 +43,7 @@ async def test_legacy_http_ignores_netrc_and_preserves_no_proxy(monkeypatch, tmp
     assert observed == [expected]
 
 
-async def test_legacy_http_preserves_explicit_proxy_and_proxy_auth(monkeypatch):
+async def test_external_proxy_auth_never_forwards_local_token(monkeypatch):
     observed = []
 
     async def proxy(request):
@@ -59,9 +59,9 @@ async def test_legacy_http_preserves_explicit_proxy_and_proxy_auth(monkeypatch):
         for key in ("HTTP_PROXY", "http_proxy"):
             monkeypatch.setenv(key, proxy_url)
         result = await asyncio.to_thread(lms.LMStudioCaptioner._post_with_interrupt,
-                                         "http://model.fixture.invalid/api/v0/chat/completions", {"model": "fixture"})
+                                         "http://model.fixture.invalid/api/v0/chat/completions", {"model": "fixture"}, True)
     assert result.status_code == 200
-    assert observed == [("http://model.fixture.invalid/api/v0/chat/completions", "Bearer selected-token",
+    assert observed == [("http://model.fixture.invalid/api/v0/chat/completions", None,
                          "Basic cHJveHktdXNlcjpwcm94eS1wYXNz")]
 
 
@@ -134,6 +134,7 @@ def test_legacy_sdk_cleanup_errors_do_not_echo_credentials(monkeypatch, caplog):
     def fail(*args):
         raise RuntimeError("private-token-from-sdk")
 
+    monkeypatch.setattr(lms, "getproxies", lambda: {})
     monkeypatch.setattr(lms, "get_lms_client", fail)
     lms.LMStudioCaptioner._unload_model("localhost", 1234, "fixture")
     assert "private-token" not in caplog.text

@@ -118,6 +118,10 @@ def verify_graphs(info, session, base, provider):
     }, timeout=5)
     assert response.ok, response.text
     assert response.json()["models"][0]["id"] == "fixture-model"
+    blocked = session.post(base + "/autocaption/models", json={
+        "base_url": "https://external.invalid", "allow_external": True,
+    }, timeout=5)
+    assert blocked.status_code == 403 and "offline policy" in blocked.json()["error"]
     graph = {
         "a": node(info, "AutoCaptionTextAdder", text="cat"),
         "b": node(info, "AutoCaptionTextAdder", text="dog"),

@@ -5,8 +5,9 @@ import re
 
 from aiohttp import web
 
+from .http import NetworkPolicyError, local_host
 from .json_utils import parse_json
-from .providers import DEFAULT_URLS, ModelConfig, Provider, ProviderError
+from .providers import DEFAULT_KEY_ENVS, ModelConfig, Provider, ProviderError
 
 DISCOVERY_TIMEOUT = 10
 
@@ -20,7 +21,7 @@ async def discover_models(request):
         if not isinstance(payload, dict):
             raise ValueError("Expected a JSON object.")
         provider = payload.get("provider", "lmstudio")
-        if not isinstance(provider, str) or provider not in DEFAULT_URLS:
+        if not isinstance(provider, str) or provider not in DEFAULT_KEY_ENVS:
             raise ValueError("Choose a supported provider.")
         base_url = payload.get("base_url", "")
         api_key_env = payload.get("api_key_env", "")
@@ -37,8 +38,11 @@ async def discover_models(request):
             model="",
             api_key_env=api_key_env,
             timeout=DISCOVERY_TIMEOUT,
+            allow_external=payload.get("allow_external", False),
         )
         client = Provider(config)
+    except NetworkPolicyError as exc:
+        return web.json_response({"models": [], "error": str(exc)}, status=403)
     except (ValueError, TypeError):
         return web.json_response(
             {"models": [], "error": "Invalid discovery settings. Check provider, server URL and API key environment variable name."},
@@ -94,8 +98,12 @@ async def discover_legacy_models(request):
         return web.json_response({"models": [], "error": "Enter a hostname and a port from 1 to 65535."}, status=400)
 
     try:
-        config = ModelConfig("openai_compatible", f"http://{host}:{port}/api/v0", "", "LM_API_TOKEN", DISCOVERY_TIMEOUT)
+        token = "LM_API_TOKEN" if local_host(host.lower().strip("[]")) else ""
+        config = ModelConfig("openai_compatible", f"http://{host}:{port}/api/v0", "", token, DISCOVERY_TIMEOUT,
+                             allow_external=payload.get("allow_external", False))
         models = await asyncio.wait_for(Provider(config).list_models(), DISCOVERY_TIMEOUT)
+    except NetworkPolicyError as exc:
+        return web.json_response({"models": [], "error": str(exc)}, status=403)
     except Exception:
         return web.json_response({"models": [], "error": "Could not list legacy models. Check LM Studio's host and port."}, status=502)
     options = []

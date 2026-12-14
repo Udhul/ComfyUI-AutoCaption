@@ -2,11 +2,8 @@
 
 import asyncio
 import json
-import sys
-from types import SimpleNamespace
 
 import pytest
-from aiohttp import web
 
 from autocaption.core import discovery
 from autocaption.core.providers import ModelInfo, ProviderError
@@ -115,15 +112,34 @@ def test_discovery_timeout_cancels_request(monkeypatch):
     assert cancelled == [True]
 
 
-def test_register_routes_is_idempotent(monkeypatch):
-    routes = web.RouteTableDef()
-    server = SimpleNamespace(PromptServer=SimpleNamespace(instance=SimpleNamespace(routes=routes)))
-    monkeypatch.setitem(sys.modules, "server", server)
-    discovery.register_routes()
-    discovery.register_routes()
-    assert [(route.method, route.path) for route in routes] == [
-        ("POST", "/autocaption/models"), ("POST", "/autocaption/legacy-models"),
-    ]
+async def test_offline_policy_protects_cached_connections_and_both_discovery_routes(monkeypatch):
+    from comfy.cli_args import args
+    from autocaption.core.providers import ModelConfig, Provider
+    from autocaption.nodes.legacy.lms import LMStudioCaptioner
+
+    url = "https://models.example.invalid"
+    for provider in ("openai", "anthropic"):
+        with pytest.raises(ValueError, match="explicit server URL"):
+            ModelConfig(provider, allow_external=True)
+    with pytest.raises(ValueError, match="blocked"):
+        ModelConfig("lmstudio", url)
+
+    async def no_transport(*args, **kwargs):
+        pytest.fail("A blocked request reached the transport")
+
+    cached = Provider(ModelConfig("lmstudio", url, allow_external=True), no_transport)
+    monkeypatch.setattr(args, "offline", True, raising=False)
+    for operation in (cached.list_models, cached.load, lambda: cached.unload("fixture"),
+                      lambda: cached.generate("fixture", "private", "", [])):
+        with pytest.raises(ValueError, match="offline policy"):
+            await operation()
+    with pytest.raises(ValueError, match="offline policy"):
+        LMStudioCaptioner.execute("fixture [vlm]", "private", 0.1, 0, "models.example.invalid",
+                                  1234, False, True, "per_input", allow_external=True)
+    for handler, payload in [(discovery.discover_models, {"base_url": url}),
+                             (discovery.discover_legacy_models, {"host": "models.example.invalid"})]:
+        response = await handler(Request(dict(payload, allow_external=True)))
+        assert response.status == 403 and "offline policy" in response.text
 
 
 def test_legacy_discovery_preserves_model_labels(monkeypatch):

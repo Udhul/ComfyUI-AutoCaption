@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from weakref import WeakValueDictionary
 
+from .http import check_destination
 from .providers import ModelConfig, Provider
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ async def model_session(handle, release_comfy_models=False, unload_after=False):
     from comfy import model_management
 
     config = handle.config
+    check_destination(config.base_url, config.allow_external)
     unload_after = unload_after or handle.unload_after
     provider = Provider(config)
     manageable = config.provider in {"lmstudio", "ollama"}
@@ -177,7 +179,7 @@ async def unload_handle(handle):
                 identifiers = [config.model]
                 break
         if len(identifiers) > 1:
-            return "Multiple instances of this model are loaded; use unload_after_execution on the generation node to target its instance."
+            return "Multiple instances of this model are loaded; enable Unload LLM after batch on Model Connection to target its instance."
         if not identifiers:
             return "The selected model is not loaded."
         await interruptible(provider.unload(identifiers[0]))

@@ -96,6 +96,7 @@ def test_legacy_clients_are_isolated_by_endpoint_and_closed(monkeypatch):
 
 def test_legacy_unload_never_loads_a_model(monkeypatch):
     unloaded = []
+    monkeypatch.setattr(lms, "getproxies", lambda: {})
     monkeypatch.setattr(lms, "get_lms_client", lambda *_: SimpleNamespace(llm=SimpleNamespace(unload=unloaded.append)))
     lms.LMStudioCaptioner._unload_model("localhost", 1234, "model")
     assert unloaded == ["model"]

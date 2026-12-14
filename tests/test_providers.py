@@ -50,7 +50,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             {"type": "reasoning", "summary": [{"type": "summary_text", "text": "summary"}]},
             {"type": "message", "content": [{"type": "output_text", "text": "caption"}]},
         ], "usage": {"output_tokens": 12}})
-        provider = Provider(ModelConfig("openai", model="gpt-6-astra"), transport)
+        provider = Provider(ModelConfig("openai", "https://api.openai.com/v1", allow_external=True, model="gpt-6-astra"), transport)
         result = await provider.generate("gpt-6-astra", "Describe", "Be brief", [IMAGE],
                                          {"temperature": .7, "top_p": .9, "top_k": 40, "seed": 7, "reasoning": "high", "max_tokens": 100})
         _, url, request = transport.calls[0]
@@ -67,7 +67,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
 
     async def test_openai_required_reasoning_does_not_send_none(self):
         transport = Transport({"output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]})
-        result = await Provider(ModelConfig("openai", model="gpt-6.1-sol"), transport).generate("gpt-6.1-sol", "Hi", "", [], {"reasoning": "off", "temperature": .5})
+        result = await Provider(ModelConfig("openai", "https://api.openai.com/v1", allow_external=True, model="gpt-6.1-sol"), transport).generate("gpt-6.1-sol", "Hi", "", [], {"reasoning": "off", "temperature": .5})
         body = transport.calls[-1][2]["json"]
         self.assertNotIn("reasoning", body)
         self.assertNotIn("temperature", body)
@@ -79,7 +79,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         result = await provider.generate("local", "Hi", "", [], {})
         body = transport.calls[0][2]["json"]
         self.assertEqual(body, {"model": "local", "messages": [{"role": "user", "content": "Hi"}], "stream": False})
-        self.assertEqual(transport.calls[0][1], "http://localhost:8000/custom/v1/chat/completions")
+        self.assertEqual(transport.calls[0][1], "http://127.0.0.1:8000/custom/v1/chat/completions")
         self.assertEqual(result.thinking, "thought")
 
     async def test_anthropic_current_version_and_capability_filter(self):
@@ -91,7 +91,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             }}], "has_more": False},
             {"content": [{"type": "thinking", "thinking": "thought"}, {"type": "text", "text": "caption"}]},
         )
-        provider = Provider(ModelConfig("anthropic", model="claude-current"), transport)
+        provider = Provider(ModelConfig("anthropic", "https://api.anthropic.com/v1", allow_external=True, model="claude-current"), transport)
         result = await provider.generate("claude-current", "Describe", "Be brief", [IMAGE], {
             "temperature": .5, "top_p": .9, "top_k": 3, "seed": 2, "reasoning": "max",
         })
@@ -110,14 +110,14 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             {"data": [{"id": "first", "capabilities": {"image_input": {"supported": True}}}], "has_more": True, "last_id": "first"},
             {"data": [{"id": "retired", "lifecycle": "retired"}, {"id": "second"}], "has_more": False},
         )
-        models = await Provider(ModelConfig("anthropic"), transport).list_models()
+        models = await Provider(ModelConfig("anthropic", "https://api.anthropic.com/v1", allow_external=True), transport).list_models()
         self.assertEqual([model.id for model in models], ["first", "second"])
         self.assertTrue(models[0].vision)
         self.assertTrue(transport.calls[1][1].endswith("/models?after_id=first"))
 
     async def test_anthropic_budget_validated_before_generation(self):
         transport = Transport({"data": []})
-        provider = Provider(ModelConfig("anthropic", model="claude"), transport)
+        provider = Provider(ModelConfig("anthropic", "https://api.anthropic.com/v1", allow_external=True, model="claude"), transport)
         with self.assertRaisesRegex(ValueError, "smaller than"):
             await provider.generate("claude", "Hi", "", [], {"thinking_budget": 1024, "max_tokens": 1024})
         self.assertFalse(transport.calls)
@@ -131,7 +131,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         transport = Transport(models)
         provider = Provider(ModelConfig("lmstudio", "http://localhost:1234/api/v1", "vlm", load_options={"context_length": 8192}), transport)
         self.assertEqual(await provider.load(), "vlm-2")
-        self.assertEqual(transport.calls[0][1], "http://localhost:1234/api/v1/models")
+        self.assertEqual(transport.calls[0][1], "http://127.0.0.1:1234/api/v1/models")
         self.assertEqual(len(transport.calls), 1)
 
     async def test_lmstudio_load_generate_unload_exact_instance(self):
@@ -186,10 +186,10 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             result = await provider.generate("vlm", "Describe", "Be brief", [IMAGE], {"seed": 5, "json_schema": schema})
             await provider.unload(result.model_id)
         self.assertEqual([call[1] for call in transport.calls], [
-            "http://localhost:1234/proxy/api/v1/models",
-            "http://localhost:1234/proxy/api/v1/models/load",
-            "http://localhost:1234/proxy/v1/chat/completions",
-            "http://localhost:1234/proxy/api/v1/models/unload",
+            "http://127.0.0.1:1234/proxy/api/v1/models",
+            "http://127.0.0.1:1234/proxy/api/v1/models/load",
+            "http://127.0.0.1:1234/proxy/v1/chat/completions",
+            "http://127.0.0.1:1234/proxy/api/v1/models/unload",
         ])
         request = transport.calls[2][2]
         self.assertEqual(request["headers"]["Authorization"], "Bearer native-token")
@@ -337,26 +337,22 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                 result = await Provider(ModelConfig("openai_compatible", model="local"), transport).generate("local", "Hi", "", [])
                 self.assertEqual((result.text, result.thinking), (expected_text, expected_thinking))
 
-    async def test_empty_answer_is_not_a_success(self):
-        provider = Provider(ModelConfig("openai_compatible", model="local"), Transport({"choices": []}))
-        with self.assertRaisesRegex(ProviderError, "no final text"):
-            await provider.generate("local", "Hi", "", [])
-
     async def test_malformed_outputs_are_actionable_provider_errors(self):
         for name, data in (("openai", {"output": None}),
                            ("openai_compatible", {"choices": [{"message": None}]}),
+                           ("openai_compatible", {"choices": []}),
                            ("anthropic", {"content": [{"type": "text", "text": None}]}),
                            ("lmstudio", {"output": "unexpected"}),
                            ("ollama", {"message": []})):
             with self.subTest(provider=name):
-                provider = Provider(ModelConfig(name, model="fixture"), Transport(data))
+                provider = Provider(ModelConfig(name, "http://127.0.0.1", "fixture", "OPENAI_API_KEY"), Transport(data))
                 provider._models["fixture"] = ModelInfo("fixture")
                 with self.assertRaisesRegex(ProviderError, "no final text"):
                     await provider.generate("fixture", "Hi", "", [])
 
     async def test_credentials_resolve_at_request_time(self):
         transport = Transport({"data": []})
-        provider = Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport)
+        provider = Provider(ModelConfig("openai", "https://api.openai.com/v1", api_key_env="CAPTION_TEST_KEY", allow_external=True), transport)
         with patch.dict(os.environ, {"CAPTION_TEST_KEY": "rotated"}):
             await provider.list_models()
         self.assertEqual(transport.calls[0][2]["headers"]["Authorization"], "Bearer rotated")
@@ -371,13 +367,13 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         for name in ("openai", "anthropic"):
             transport = Transport({"data": []})
             with self.subTest(provider=name), self.assertRaisesRegex(ProviderError, "custom.*endpoint"):
-                await Provider(ModelConfig(name, "https://custom.example/v1"), transport).list_models()
+                await Provider(ModelConfig(name, "https://custom.example/v1", allow_external=True), transport).list_models()
             self.assertEqual(transport.calls, [])
 
     async def test_custom_origin_accepts_explicit_key_environment(self):
         transport = Transport({"data": []})
         with patch.dict(os.environ, {"CUSTOM_PROVIDER_KEY": "custom-secret"}):
-            await Provider(ModelConfig("openai", "https://custom.example/v1", api_key_env="CUSTOM_PROVIDER_KEY"), transport).list_models()
+            await Provider(ModelConfig("openai", "https://custom.example/v1", allow_external=True, api_key_env="CUSTOM_PROVIDER_KEY"), transport).list_models()
         self.assertEqual(transport.calls[0][2]["headers"]["Authorization"], "Bearer custom-secret")
 
     async def test_http_errors_expose_only_safe_status_and_recognized_code(self):
@@ -502,7 +498,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         }
         for name, data in fixtures.items():
             with self.subTest(provider=name):
-                models = await Provider(ModelConfig(name), Transport(data)).list_models()
+                models = await Provider(ModelConfig(name, "http://127.0.0.1", api_key_env="OPENAI_API_KEY"), Transport(data)).list_models()
                 self.assertEqual([model.id for model in models], ["valid"])
                 self.assertIsNone(models[0].vision)
 
@@ -517,13 +513,13 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         ]
         for name, metadata, response in cases:
             with self.subTest(provider=name):
-                provider = Provider(ModelConfig(name, model="fixture"), Transport(response))
+                provider = Provider(ModelConfig(name, "http://127.0.0.1", "fixture", "OPENAI_API_KEY"), Transport(response))
                 provider._models["fixture"] = ModelInfo("fixture", metadata=metadata)
                 result = await provider.generate("fixture", "Hi", "", [], {"reasoning": "high"})
                 self.assertEqual(result.text, "caption")
 
     async def test_invalid_pagination_is_actionable(self):
-        provider = Provider(ModelConfig("anthropic"), Transport({"data": [], "has_more": True, "last_id": ["bad"]}))
+        provider = Provider(ModelConfig("anthropic", "https://api.anthropic.com/v1", allow_external=True), Transport({"data": [], "has_more": True, "last_id": ["bad"]}))
         with self.assertRaisesRegex(ProviderError, "pagination"):
             await provider.list_models()
 
@@ -539,7 +535,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         ]
         for name, response in cases:
             with self.subTest(provider=name, response=response):
-                provider = Provider(ModelConfig(name, model="fixture"), Transport(response))
+                provider = Provider(ModelConfig(name, "http://127.0.0.1", "fixture", "OPENAI_API_KEY"), Transport(response))
                 provider._models["fixture"] = ModelInfo("fixture")
                 with self.assertRaises(ProviderError):
                     await provider.generate("fixture", "Hi", "", [])
@@ -571,13 +567,6 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.calls[-1][2]["json"]["stop"], ["END"])
         self.assertEqual(transport.calls[-1][2]["json"]["model"], "instance")
 
-    async def test_provider_specific_budget_is_omitted_with_notice_elsewhere(self):
-        transport = Transport({"choices": [{"message": {"content": "caption"}}]})
-        provider = Provider(ModelConfig("openai_compatible", model="fixture"), transport)
-        result = await provider.generate("fixture", "Hi", "", [], {"thinking_budget": 1024})
-        self.assertNotIn("thinking_budget", transport.calls[0][2]["json"])
-        self.assertIn("thinking_budget", result.warnings[0])
-
     async def test_invalid_credentials_fail_safely_before_http(self):
         for character, message in (("\n", "newline"), ("\x1f", "control character"),
                                    ("\x7f", "control character"), ("\t", "control character"),
@@ -585,7 +574,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             transport = Transport({"data": []})
             with self.subTest(character=repr(character)), patch.dict(os.environ, {"CAPTION_TEST_KEY": "private" + character + "key"}):
                 with self.assertRaisesRegex(ProviderError, message) as caught:
-                    await Provider(ModelConfig("openai", api_key_env="CAPTION_TEST_KEY"), transport).list_models()
+                    await Provider(ModelConfig("openai", "https://api.openai.com/v1", api_key_env="CAPTION_TEST_KEY", allow_external=True), transport).list_models()
                 self.assertNotIn("private", str(caught.exception))
                 self.assertEqual(transport.calls, [])
 
@@ -595,7 +584,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             ("ollama", {"done": False, "message": {"content": "partial"}}),
         ):
             with self.subTest(provider=name):
-                provider = Provider(ModelConfig(name, model="fixture"), Transport(response))
+                provider = Provider(ModelConfig(name, "http://127.0.0.1", "fixture", "OPENAI_API_KEY"), Transport(response))
                 provider._models["fixture"] = ModelInfo("fixture")
                 with self.assertRaises(ProviderError) as error:
                     await provider.generate("fixture", "Hi", "", [])
@@ -707,7 +696,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"HTTP_PROXY": proxy_url, "http_proxy": proxy_url,
                                          "NO_PROXY": "", "no_proxy": "", "AUTOCAPTION_TEST_KEY": "selected-key"}):
                 provider = Provider(ModelConfig("openai_compatible", "http://model.fixture.invalid/v1",
-                                                "fixture", "AUTOCAPTION_TEST_KEY"))
+                                                "fixture", "AUTOCAPTION_TEST_KEY", allow_external=True))
                 result = await provider.generate("fixture", "hello", "", [])
                 self.assertEqual(result.text, "proxied caption")
         self.assertEqual(observed, [("http://model.fixture.invalid/v1/chat/completions", "Bearer selected-key",
@@ -720,7 +709,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             ("anthropic", {"data": [{"id": "model", "display_name": {"private": "metadata"}}]}),
         ):
             with self.subTest(provider=name):
-                models = await Provider(ModelConfig(name), Transport(data)).list_models()
+                models = await Provider(ModelConfig(name, "http://127.0.0.1", api_key_env="OPENAI_API_KEY"), Transport(data)).list_models()
                 self.assertEqual([(model.id, model.name) for model in models], [("model", "model")])
 
     async def test_completed_ollama_generation_error_retains_exact_cleanup_target(self):

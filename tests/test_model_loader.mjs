@@ -16,6 +16,7 @@ class Loader {
     constructor(model = "(enter model ID)") {
         this.widgets = [
             { name: "provider", value: "lmstudio" },
+            { name: "allow_external", value: false },
             { name: "base_url", value: "http://localhost:1234" },
             { name: "api_key_env", value: "LM_API_TOKEN" },
             { name: "model", value: model, options: { values: ["(enter model ID)"] } },
@@ -40,7 +41,7 @@ test("discovery is explicit and preserves the saved model", async () => {
         calls++;
         assert.equal(url, "/autocaption/models");
         assert.deepEqual(JSON.parse(options.body), {
-            provider: "lmstudio", base_url: "http://localhost:1234", api_key_env: "LM_API_TOKEN", vision_only: false,
+            provider: "lmstudio", base_url: "http://localhost:1234", api_key_env: "LM_API_TOKEN", vision_only: false, allow_external: false,
         });
         return { ok: true, async json() { return { models: [{ id: "new-model" }] }; } };
     };
@@ -81,7 +82,7 @@ test("response for old settings cannot replace current choices", async () => {
     await pending;
     assert.equal(node.get("model").value, "saved");
     assert.equal(node.get("model").options.values.includes("stale"), false);
-    assert.match(node.get("Refresh models").label, /Settings changed/);
+    assert.match(node.get("Refresh models").label, /Local.*Refresh models/);
 });
 
 test("superseded requests cannot overwrite a newer model list", async (t) => {
@@ -123,20 +124,24 @@ test("removing a node aborts discovery and preserves its existing removal hook",
     assert.deepEqual(node.get("model").options.values, choices);
 });
 
-test("changing provider settings marks choices stale without clearing the saved model or fetching", async () => {
+test("external destinations are visible and require explicit consent before refresh", async () => {
     let calls = 0;
     fetchResponse = async () => {
         calls++;
         return { ok: true, async json() { return { models: [{ id: "saved" }] }; } };
     };
     const node = new Loader("saved");
+    node.get("base_url").value = "https://example.invalid";
+    node.get("base_url").callback();
     await node.refresh();
-    node.get("provider").value = "anthropic";
-    node.get("provider").callback("anthropic");
+    assert.equal(calls, 0);
+    assert.match(node.get("Refresh models").label, /blocked/);
+    node.get("allow_external").value = true;
+    node.get("allow_external").callback();
+    assert.match(node.get("allow_external").label, /prompts and images online/);
+    await node.refresh();
     assert.equal(calls, 1);
-    assert.equal(node.get("model").value, "saved");
-    assert.deepEqual(node.get("model").options.values, ["saved"]);
-    assert.match(node.get("Refresh models").label, /Settings changed/);
+    assert.match(node.get("Refresh models").label, /ONLINE/);
 });
 
 test("loading a workflow restores an ID absent from initial options", () => {
@@ -161,7 +166,7 @@ test("legacy refresh uses its endpoint and preserves type labels", async () => {
     await extension.beforeRegisterNodeDef(LegacyLoader, { name: "AutoCaptionLMStudioCaptioner" });
     fetchResponse = async (url, options) => {
         assert.equal(url, "/autocaption/legacy-models");
-        assert.deepEqual(JSON.parse(options.body), { host: "localhost", port: 1235 });
+        assert.deepEqual(JSON.parse(options.body), { host: "localhost", port: 1235, allow_external: false });
         return { ok: true, async json() { return { models: [{ id: "vision [vlm]" }] }; } };
     };
     const node = new LegacyLoader();

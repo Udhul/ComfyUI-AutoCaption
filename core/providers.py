@@ -13,20 +13,19 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from .json_utils import parse_json
-from .http import bearer_headers, environment_proxy
+from .http import NetworkPolicyError, bearer_headers, check_destination, environment_proxy, local_host
 
 
-DEFAULT_URLS = {
+LOCAL_DEFAULTS = {
     "lmstudio": "http://127.0.0.1:1234",
-    "openai": "https://api.openai.com/v1",
     "openai_compatible": "http://127.0.0.1:1234/v1",
-    "anthropic": "https://api.anthropic.com/v1",
     "ollama": "http://127.0.0.1:11434",
 }
+OFFICIAL_HOSTS = {"openai": "api.openai.com", "anthropic": "api.anthropic.com"}
 DEFAULT_KEY_ENVS = {
-    "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
-    "lmstudio": "LM_API_TOKEN", "ollama": "OLLAMA_API_KEY",
+    "lmstudio": "LM_API_TOKEN", "openai": "OPENAI_API_KEY",
     "openai_compatible": "OPENAI_COMPATIBLE_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY", "ollama": "OLLAMA_API_KEY",
 }
 ANTHROPIC_VERSION = "2026-10-21"
 RESERVED_FIELDS = {
@@ -53,7 +52,10 @@ def normalize_base_url(provider: str, value: str) -> str:
     """Canonicalize documented API suffixes so lifecycle locks share one endpoint."""
     if not isinstance(value, str):
         raise ValueError("Base URL must be an HTTP(S) endpoint.")
-    base_url = (value.strip() or DEFAULT_URLS[provider]).rstrip("/")
+    base_url = value.strip() or LOCAL_DEFAULTS.get(provider)
+    if not base_url:
+        raise NetworkPolicyError("Enter an explicit server URL for this provider. No public server is selected by default.")
+    base_url = base_url.rstrip("/")
     try:
         parsed = urlsplit(base_url)
         parsed.port
@@ -83,9 +85,10 @@ class ModelConfig:
     timeout: float = 120
     lifecycle: str = "server_default"
     load_options: dict[str, Any] = field(default_factory=dict)
+    allow_external: bool = False
 
     def __post_init__(self):
-        if self.provider not in DEFAULT_URLS:
+        if self.provider not in DEFAULT_KEY_ENVS:
             raise ValueError(f"Unknown provider: {self.provider}.")
         if self.lifecycle not in {"server_default", "managed"}:
             raise ValueError("Lifecycle must be server_default or managed.")
@@ -117,7 +120,9 @@ class ModelConfig:
             raise ValueError("Model ID must be text.")
         if not isinstance(self.api_key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}|", self.api_key_env):
             raise ValueError("API key setting must name an environment variable, not contain a secret.")
-        object.__setattr__(self, "base_url", normalize_base_url(self.provider, self.base_url))
+        url = normalize_base_url(self.provider, self.base_url)
+        check_destination(url, self.allow_external)
+        object.__setattr__(self, "base_url", url)
         object.__setattr__(self, "model", self.model.strip())
         object.__setattr__(self, "load_options", options)
 
@@ -296,13 +301,13 @@ class Provider:
         self.last_model_id: str | None = None
 
     def _headers(self) -> dict[str, str]:
-        if self.provider in {"openai", "anthropic"} and not self.config.api_key_env:
-            target = urlsplit(self.base_url)
-            official = urlsplit(DEFAULT_URLS[self.provider])
-            target_origin = (target.scheme, target.hostname, target.port or (443 if target.scheme == "https" else 80))
-            official_origin = (official.scheme, official.hostname, official.port or 443)
-            if target_origin != official_origin:
-                raise ProviderError(f"For a custom {self.provider} endpoint, set api_key_env to the environment variable intended for that server. The default hosted API key is not sent to another origin.")
+        target = urlsplit(self.base_url)
+        if not self.config.api_key_env:
+            if self.provider in OFFICIAL_HOSTS:
+                if target.scheme != "https" or target.hostname != OFFICIAL_HOSTS[self.provider] or target.port not in (None, 443):
+                    raise ProviderError(f"For a custom {self.provider} endpoint, set api_key_env to the environment variable intended for that server. The default hosted API key is not sent to another origin.")
+            elif not local_host(target.hostname):
+                return {"Content-Type": "application/json"}
         env = self.config.api_key_env or DEFAULT_KEY_ENVS[self.provider]
         try:
             headers = {"Content-Type": "application/json", **bearer_headers(env)}
@@ -347,8 +352,8 @@ class Provider:
         return ProviderError(f"{self.provider} HTTP {status}: {advice}", status, uncertain)
 
     async def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
+        url = check_destination(self.base_url + path, self.config.allow_external)
         headers = self._headers()
-        url = self.base_url + path
         if self.transport is not None:
             return await self.transport(method, url, headers=headers, json=payload, timeout=self.config.timeout)
         timeout = aiohttp.ClientTimeout(total=self.config.timeout, connect=min(self.config.timeout, 10))
@@ -596,8 +601,7 @@ class Provider:
                 if selected not in allowed:
                     raise ValueError(f"Unsupported LM Studio reasoning '{reasoning}'. Choose default"
                                      + (f" or one of: {', '.join(allowed)}." if allowed else ". This model exposes no reasoning control."))
-                else:
-                    body["reasoning"] = selected
+                body["reasoning"] = selected
             path = "/api/v1/chat"
         else:
             messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
