@@ -153,7 +153,7 @@ def verify_graphs(info, session, base, provider):
     lifecycle_graph = {
         "lm": node(info, "AutoCaptionModelLoader", provider="lmstudio", base_url=endpoint,
                    model="fixture-model", lifecycle="managed", api_key_env="AUTOCAPTION_SMOKE_UNUSED_KEY",
-                   comfy_memory="offload ComfyUI models", unload_after_execution=True),
+                   comfy_memory="Unload all ComfyUI models", unload_after_execution=True),
         "caption": node(info, "AutoCaptionGenerate", model_proxy=["lm", 0], prompt="first"),
         "show_lm": node(info, "AutoCaptionShowText", text=["caption", 0]),
     }

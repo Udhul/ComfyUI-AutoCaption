@@ -26,7 +26,7 @@ class GenerationSettings(io.ComfyNode):
                 io.Int.Input("thinking_budget", default=0, min=0, max=1000000, advanced=True),
                 io.String.Input("json_schema", default="", multiline=True, advanced=True),
                 io.String.Input("advanced", default="{}", multiline=True, advanced=True, tooltip="Provider-specific request fields. Reserved routing/message fields cannot be overridden."),
-            ], outputs=[io.String.Output("parameters")],
+            ], outputs=[io.String.Output("parameters", tooltip="Reusable JSON settings. Connect to parameters on one or more Generate nodes.")],
         )
 
     @classmethod
@@ -73,44 +73,48 @@ class Settings(io.ComfyNode):
             search_aliases=["parameters", "sampling", "AutoCaption"],
             inputs=[
                 io.Int.Input("max_tokens", optional=True, display_name="max output tokens", default=0, min=0, max=1000000,
-                             tooltip="0 uses the server default. Allow room for both reasoning and the final answer."),
+                             tooltip="0 uses the server default. Reasoning can consume the whole limit. Raise it or turn reasoning off if answers are cut short."),
                 io.Combo.Input("reasoning", optional=True, options=[mode for mode in REASONING if mode != "none"], default="default",
-                               tooltip="Choose a mode supported by your model. LM Studio lists available modes on refresh. Default sends no override."),
+                               tooltip="Default follows the model. Some models support only on and off. Check Model Connection for available levels and status for skipped settings."),
                 io.Float.Input("temperature", optional=True, default=-1, min=-1, max=2, step=0.05,
-                               tooltip="-1 uses the provider default. LM Studio native chat accepts 0 to 1."),
-                io.Float.Input("top_p", optional=True, display_name="top p", default=-1, min=-1, max=1, step=0.01, tooltip="-1 uses the provider default."),
-                io.Int.Input("top_k", optional=True, display_name="top k", default=-1, min=-1, max=100000, tooltip="-1 uses the provider default."),
-                io.DynamicCombo.Input("output", optional=True, display_name="response format", options=[
+                               tooltip="Lower for consistent answers, higher for variety. -1 uses the model default. LM Studio native chat accepts 0 to 1."),
+                io.Float.Input("top_p", optional=True, display_name="top p", default=-1, min=-1, max=1, step=0.01, tooltip="Sample from tokens covering this cumulative probability. Lower values narrow the choices. -1 uses the model default."),
+                io.Int.Input("top_k", optional=True, display_name="top k", default=-1, min=-1, max=100000, tooltip="Limit sampling to the K most likely tokens. -1 uses the model default."),
+                io.DynamicCombo.Input("output", optional=True, display_name="response format",
+                                      tooltip="Text returns the model answer directly. JSON Schema opens an editable example for structured answers.", options=[
                     io.DynamicCombo.Option("text", []),
                     io.DynamicCombo.Option("json_schema", [
                         io.String.Input("schema", multiline=True, default=CAPTION_SCHEMA, dynamic_prompts=False,
                                         tooltip="Edit this JSON Schema directly. Use Extract JSON Value with /caption to read the example field."),
                     ]),
                 ]),
-                io.Float.Input("min_p", optional=True, display_name="min p", default=-1, min=-1, max=1, step=0.01, advanced=True,
-                               tooltip="-1 uses the provider default. LM Studio needs native chat."),
+                io.Float.Input("min_p", optional=True, display_name="min p", default=-1, min=-1, max=1, step=0.01,
+                               tooltip="Exclude unlikely tokens relative to the most probable token. -1 uses the model default. LM Studio needs native chat."),
                 io.Float.Input("repeat_penalty", optional=True, display_name="repeat penalty", default=-1, min=-1, max=10, step=0.01, advanced=True,
-                               tooltip="-1 uses the provider default. 1 disables the penalty."),
+                               tooltip="Higher values discourage repeating tokens. 1 disables the penalty. -1 uses the model default."),
                 io.Float.Input("presence_penalty", optional=True, display_name="presence penalty", default=-3, min=-3, max=2, step=0.1, advanced=True,
-                               tooltip="-3 uses the provider default. Set a value from -2 to 2."),
+                               tooltip="Penalize based on whether a token has appeared. Use -2 to 2, or -3 for the model default."),
                 io.Float.Input("frequency_penalty", optional=True, display_name="frequency penalty", default=-3, min=-3, max=2, step=0.1, advanced=True,
-                               tooltip="-3 uses the provider default. Set a value from -2 to 2."),
-                io.Int.Input("thinking_budget", optional=True, display_name="thinking budget (Anthropic)", default=0, min=0, max=1000000,
-                             advanced=True, tooltip="0 disables the override. Manual thinking requires at least 1024 and less than max output tokens."),
+                               tooltip="Penalize based on how often a token has appeared. Use -2 to 2, or -3 for the model default."),
+                io.Int.Input("thinking_budget", optional=True, display_name="thinking budget", default=0, min=0, max=1000000,
+                             advanced=True, tooltip="Tokens for reasoning on models with a separate budget. 0 uses automatic behavior. Set below the output limit. Unsupported providers use the reasoning selector."),
                 io.String.Input("prompt_template", optional=True, default="{prompt}", multiline=True, advanced=True, dynamic_prompts=False,
                                 tooltip="Wrap each prompt in reusable instructions. Only {prompt} is replaced."),
                 io.String.Input("stop", optional=True, multiline=True, default="", advanced=True, dynamic_prompts=False,
-                                placeholder="Optional stop sequences, one per line"),
+                                placeholder="Optional stop sequences, one per line",
+                                tooltip="End generation when any of these exact strings occurs. Leave empty for the normal end of response."),
                 io.String.Input("advanced", optional=True, display_name="provider JSON", default="", multiline=True, advanced=True,
-                                dynamic_prompts=False, placeholder='Ollama example: {"options":{"num_ctx":8192}}',
-                                tooltip="Extra request fields for your provider. Leave blank for defaults. Do not duplicate settings above."),
-            ], outputs=[io.String.Output("parameters")],
+                                dynamic_prompts=False, placeholder="Extra provider settings (JSON, optional)",
+                                tooltip='Extra request fields, e.g. {"options":{"num_ctx":8192}} for Ollama. Enter the object directly without an advanced wrapper.'),
+                io.Boolean.Input("drop_unsupported", optional=True, display_name="skip unsupported settings", default=True,
+                                 advanced=True, tooltip="Skip unsupported options and report them in status. Allow one correction after an explicit parameter rejection. Turn off to fail instead. Output limits and schemas are preserved."),
+            ], outputs=[io.String.Output("parameters", tooltip="Reusable JSON settings. Connect to parameters on one or more Generate nodes.")],
         )
 
     @classmethod
     def execute(cls, max_tokens=0, reasoning="default", temperature=-1, top_p=-1, top_k=-1,
                 output=None, min_p=-1, repeat_penalty=-1, presence_penalty=-3, frequency_penalty=-3,
-                thinking_budget=0, prompt_template="{prompt}", stop="", advanced=""):
+                thinking_budget=0, prompt_template="{prompt}", stop="", advanced="", drop_unsupported=True):
         values = {key: value for key, value, unset in (
             ("max_tokens", max_tokens, 0), ("reasoning", reasoning, "default"),
             ("temperature", temperature, -1), ("top_p", top_p, -1), ("top_k", top_k, -1),
@@ -118,6 +122,8 @@ class Settings(io.ComfyNode):
             ("presence_penalty", presence_penalty, -3), ("frequency_penalty", frequency_penalty, -3),
             ("thinking_budget", thinking_budget, 0), ("prompt_template", prompt_template, "{prompt}"),
         ) if value != unset}
+        if drop_unsupported is not True:
+            values["drop_unsupported"] = drop_unsupported
         if stop:
             values["stop"] = [line for line in stop.splitlines() if line]
         schema = ""

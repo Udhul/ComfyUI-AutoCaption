@@ -138,25 +138,30 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         transport = Transport(
             {"models": [{"key": "vlm", "type": "llm", "capabilities": {"vision": True, "reasoning": {"allowed_options": ["on", "off"]}}, "loaded_instances": []}]},
             {"instance_id": "instance-42"},
+            {"output": [{"type": "message", "content": "default"}]},
             {"model_instance_id": "instance-42", "output": [{"type": "reasoning", "content": "thought"}, {"type": "message", "content": "caption"}]},
             {"instance_id": "instance-42"},
         )
         provider = Provider(ModelConfig("lmstudio", model="vlm", lifecycle="managed"), transport)
         instance = await provider.load()
         with self.assertRaisesRegex(ValueError, "on, off"):
-            await provider.generate(instance, "Describe", "", [], {"reasoning": "high"})
+            await provider.generate(instance, "Describe", "", [], {"reasoning": "high", "drop_unsupported": False})
+        fallback = await provider.generate(instance, "Describe", "", [], {"advanced": {"reasoning": "minimal", "max_tokens": 64}})
+        self.assertNotIn("reasoning", transport.calls[2][2]["json"])
+        self.assertIn("minimal", fallback.warnings[0])
+        self.assertEqual(transport.calls[2][2]["json"]["max_output_tokens"], 64)
         result = await provider.generate(instance, "Describe", "System", [IMAGE], {
             "reasoning": "none", "max_tokens": 64, "min_p": 0.1, "repeat_penalty": 1.2, "thinking_budget": 128,
         })
         await provider.unload(result.model_id)
-        body = transport.calls[2][2]["json"]
+        body = transport.calls[3][2]["json"]
         self.assertEqual(body["input"][1], {"type": "image", "data_url": IMAGE})
         self.assertEqual(body["system_prompt"], "System")
         self.assertEqual(body["reasoning"], "off")
         self.assertEqual(body["max_output_tokens"], 64)
         self.assertEqual((body["min_p"], body["repeat_penalty"]), (0.1, 1.2))
         self.assertNotIn("thinking_budget", body)
-        self.assertEqual(transport.calls[3][2]["json"], {"instance_id": "instance-42"})
+        self.assertEqual(transport.calls[4][2]["json"], {"instance_id": "instance-42"})
         self.assertEqual(result.text, "caption")
         self.assertEqual(len(result.warnings), 1)
 
@@ -207,11 +212,15 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         provider._models["vlm"] = ModelInfo("vlm")
         provider.last_model_id = "already-loaded"
         with self.assertRaisesRegex(ValueError, "reasoning.*seed"):
-            await provider.generate("already-loaded", "Hi", "", [], {"seed": 0, "reasoning": "off"})
-        result = await provider.generate("already-loaded", "Hi", "", [], {"seed": 0, "max_tokens": 128, "presence_penalty": -1})
+            await provider.generate("already-loaded", "Hi", "", [], {"seed": 0, "reasoning": "off", "drop_unsupported": False})
+        result = await provider.generate("already-loaded", "Hi", "", [], {
+            "seed": 0, "max_tokens": 128, "presence_penalty": -1, "min_p": 0.1, "reasoning": "off",
+        })
+        self.assertEqual(len(result.warnings), 2)
         self.assertEqual(len(transport.calls), 1)
         self.assertEqual(transport.calls[0][2]["json"]["model"], "already-loaded")
         body = transport.calls[0][2]["json"]
+        self.assertFalse(set(body) & {"reasoning_effort", "min_p"})
         self.assertEqual((body["seed"], body["max_tokens"], body["presence_penalty"]), (0, 128, -1))
         self.assertEqual(result.model_id, "already-loaded")
 
@@ -610,6 +619,27 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(caught.exception.request_may_be_running)
             self.assertIn("not replayed", str(caught.exception))
             self.assertEqual(len(requests), 1)
+
+    async def test_only_named_validation_rejections_allow_one_correction(self):
+        requests = []
+
+        async def reject(request):
+            body = await request.json()
+            requests.append(body)
+            key = "max_tokens" if "max_tokens" in body else "temperature"
+            return web.json_response({"error": {"code": "unsupported_parameter", "param": key}}, status=400)
+
+        async with http_fixture(reject) as url:
+            provider = Provider(ModelConfig("openai_compatible", url, "fixture"))
+            for drop in (False, True):
+                with self.assertRaises(ProviderError):
+                    await provider.generate("fixture", "Hi", "", [], {
+                        "max_tokens": 64, "temperature": 0.3, "drop_unsupported": drop,
+                    })
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual(requests[2].pop("max_completion_tokens"), requests[1].pop("max_tokens"))
+        self.assertEqual(requests[2], requests[1])
 
     async def test_http_gateway_failures_and_bad_success_bodies_preserve_uncertainty(self):
         for status, body in ((408, "timeout"), (502, "bad gateway"), (503, '{"error":"unavailable"}'),

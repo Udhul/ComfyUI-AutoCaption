@@ -41,7 +41,7 @@ SAMPLING = {
 }
 COMMON_FIELDS = {
     *SAMPLING, "prompt_template", "max_tokens", "max_output_tokens",
-    "reasoning", "thinking_budget", "json_schema", "advanced", "stop",
+    "reasoning", "thinking_budget", "json_schema", "advanced", "stop", "drop_unsupported",
 }
 REASONING = ["default", "off", "on", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 LMSTUDIO_LOAD_OPTIONS = {"context_length", "eval_batch_size", "num_experts",
@@ -161,10 +161,12 @@ class Generation:
 class ProviderError(RuntimeError):
     """A safe, actionable provider failure with an optional HTTP status."""
 
-    def __init__(self, message: str, status: int | None = None, request_may_be_running: bool = False):
+    def __init__(self, message: str, status: int | None = None, request_may_be_running: bool = False,
+                 unsupported_parameter: str | None = None):
         super().__init__(message)
         self.status = status
         self.request_may_be_running = request_may_be_running
+        self.unsupported_parameter = unsupported_parameter
 
 
 def _items(value) -> list[dict]:
@@ -209,6 +211,19 @@ def parse_parameters(value: dict | str | None, **overrides) -> dict:
     unknown = set(result) - COMMON_FIELDS
     if unknown:
         raise ValueError(f"Unknown generation settings: {', '.join(sorted(unknown))}. Put provider-specific fields inside advanced.")
+    advanced = result.get("advanced", {})
+    if not isinstance(advanced, dict):
+        raise ValueError("advanced must be a JSON object.")
+    # Pasted common controls still need the same validation and API translation.
+    common = advanced.keys() & {*SAMPLING, "max_tokens", "max_output_tokens", "thinking_budget"}
+    if isinstance(advanced.get("reasoning"), str):
+        common.add("reasoning")
+    if common:
+        advanced = result["advanced"] = advanced.copy()
+        for key in common:
+            if key in result:
+                raise ValueError(f"Set {key} only once. Remove the duplicate from advanced.")
+            result[key] = advanced.pop(key)
     for key, limits in {**SAMPLING, "max_tokens": (1, None), "max_output_tokens": (1, None),
                         "thinking_budget": (1, None)}.items():
         if key not in result:
@@ -232,14 +247,13 @@ def parse_parameters(value: dict | str | None, **overrides) -> dict:
             raise ValueError("Paste the JSON Schema itself, without a response_format or json_schema wrapper.")
         if "properties" in schema and not isinstance(schema["properties"], dict):
             raise ValueError("JSON Schema properties must be an object mapping field names to schemas.")
+    if not isinstance(result.get("drop_unsupported", True), bool):
+        raise ValueError("drop_unsupported must be true or false.")
     if result.get("reasoning", "default") not in REASONING:
         raise ValueError("Unknown reasoning mode. Choose default, off, on or a supported effort level.")
     if "stop" in result and not (isinstance(result["stop"], str) or
                                   isinstance(result["stop"], list) and all(isinstance(s, str) for s in result["stop"])):
         raise ValueError("stop must be a string or list of strings.")
-    advanced = result.get("advanced", {})
-    if not isinstance(advanced, dict):
-        raise ValueError("advanced must be a JSON object.")
     forbidden = {str(key) for key in advanced if str(key).lower() in RESERVED_FIELDS}
     if forbidden:
         raise ValueError(f"advanced cannot override request routing or content: {', '.join(sorted(forbidden))}.")
@@ -285,14 +299,12 @@ def generation_route(provider, params):
     native = fields & {"min_p", "context_length"}
     if reasoning != "default" or "reasoning" in advanced:
         native.add("reasoning")
-    if compatible and native:
+    if compatible and native and (not params.get("drop_unsupported", True) or native.intersection(advanced)):
         raise ValueError(f"LM Studio cannot combine {', '.join(sorted(native))} with {', '.join(sorted(compatible))}. "
                          "Clear one group of settings. Use seed -1 (fixed) for native reasoning.")
     if compatible:
         return "openai_compatible"
-    if "max_tokens" in advanced:
-        raise ValueError("Move max_tokens from advanced to Max output tokens for LM Studio native chat.")
-    if params.get("temperature", 0) > 1:
+    if params.get("temperature", 0) > 1 and not params.get("drop_unsupported", True):
         raise ValueError("LM Studio native temperature must be between 0 and 1.")
     return "lmstudio"
 
@@ -355,9 +367,12 @@ class Provider:
         if uncertain:
             advice += " Server completion is unknown; the request was not replayed."
         param = error.get("param") if isinstance(error, dict) else None
+        rejected = None
         if status in (400, 422) and isinstance(param, str) and param in COMMON_FIELDS | {"response_format", "reasoning_effort"}:
             advice = f"Check the {param} setting. " + advice
-        return ProviderError(f"{self.provider} HTTP {status}: {advice}", status, uncertain)
+            if code in ("unsupported_parameter", "unsupported_value"):
+                rejected = param
+        return ProviderError(f"{self.provider} HTTP {status}: {advice}", status, uncertain, rejected)
 
     async def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
         url = check_destination(self.base_url + path, self.config.allow_external)
@@ -503,7 +518,22 @@ class Provider:
             # Unlike LM Studio, Ollama's selected model ID is already the exact
             # unload target, including when a completed generation returns an error.
             self.last_model_id = model_id
-        data = await self._request("POST", path, body)
+        try:
+            data = await self._request("POST", path, body)
+        except ProviderError as exc:
+            # Only a named validation rejection permits a single corrected request.
+            key = exc.unsupported_parameter
+            if not key or key not in body or not params.get("drop_unsupported", True):
+                raise
+            if key == "max_tokens" and self.provider == "openai_compatible" and "max_completion_tokens" not in body:
+                body["max_completion_tokens"] = body.pop(key)
+                notices.append("Server rejected max_tokens. Applied the same limit as max_completion_tokens.")
+            elif key in SAMPLING or key in ("reasoning", "reasoning_effort"):
+                del body[key]
+                notices.append(f"Server rejected {key}. Used the model default.")
+            else:
+                raise
+            data = await self._request("POST", path, body)
         # Even an empty/refused answer can have loaded a model that needs cleanup.
         if self.provider == "lmstudio":
             returned_instance = data.get("model_instance_id")
@@ -525,8 +555,14 @@ class Provider:
         tokens = params.get("max_tokens", params.get("max_output_tokens"))
         sampling = {key: params[key] for key in SAMPLING if key in params}
         schema = params.get("json_schema")
+
+        def unsupported(message):
+            if not params.get("drop_unsupported", True):
+                raise ValueError("Unsupported setting. " + message.removeprefix("Ignored "))
+            notices.append(message)
+
         if "thinking_budget" in params and self.provider != "anthropic":
-            notices.append("Ignored thinking_budget: this control is specific to Anthropic; use reasoning or provider-specific advanced settings.")
+            unsupported("This API has no separate thinking_budget. Use the reasoning selector.")
 
         def omit(keys, reason):
             removed = [key for key in keys if key in sampling or key in advanced]
@@ -534,13 +570,19 @@ class Provider:
                 sampling.pop(key, None)
                 advanced.pop(key, None)
             if removed:
-                notices.append(f"Ignored {', '.join(removed)}: {reason}.")
+                unsupported(f"Ignored {', '.join(removed)}: {reason}.")
+
+        if self.provider == "lmstudio" and wire_provider == "openai_compatible":
+            omit(("min_p",), "LM Studio requires native chat for min P")
+            if reasoning != "default":
+                unsupported("Ignored reasoning. LM Studio needs Chat Completions for seed, schema, stop or presence/frequency penalties. Use seed -1 and clear these settings for native reasoning.")
+                reasoning = "default"
 
         if wire_provider == "openai":
             if reasoning == "on":
                 reasoning = "default"
             if reasoning in {"off", "none"} and re.match(r"^(o[134](?:-|$)|gpt-6-astra|gpt-6\.1-sol)", self.config.model):
-                notices.append("This model requires reasoning; using its default effort.")
+                unsupported("This model requires reasoning. Using its default effort.")
                 reasoning = "default"
             omit(("top_k", "seed", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty"), "the OpenAI Responses API does not support these controls")
             if re.match(r"^(o[134](?:-|$)|gpt-[56](?:[.-]|$))", self.config.model) and reasoning not in {"none", "off"}:
@@ -557,7 +599,7 @@ class Provider:
             if schema is not None:
                 body["text"] = {"format": {"type": "json_schema", "name": "caption", "schema": schema, "strict": True}}
             if "stop" in params:
-                notices.append("Ignored stop: OpenAI Responses does not expose stop sequences.")
+                unsupported("Ignored stop: OpenAI Responses does not expose stop sequences.")
             path = "/responses"
         elif wire_provider == "anthropic":
             omit(SAMPLING, f"Anthropic API {ANTHROPIC_VERSION} does not support sampling controls")
@@ -580,20 +622,22 @@ class Provider:
                     if reasoning not in {"on", "adaptive"}:
                         effort = _mapping(caps.get("effort"))
                         if _mapping(effort.get(reasoning)).get("supported") is False:
-                            notices.append(f"Ignored reasoning effort {reasoning}: the model does not support it.")
+                            unsupported(f"Ignored reasoning effort {reasoning}: the model does not support it.")
                         else:
                             body["output_config"] = {"effort": reasoning}
                 selected = body["thinking"]["type"]
                 if _mapping(types.get(selected)).get("supported") is False:
                     body.pop("thinking")
                     body.pop("output_config", None)
-                    notices.append(f"Ignored thinking mode {selected}: the model does not support it.")
+                    unsupported(f"Ignored thinking mode {selected}: the model does not support it.")
             if schema is not None:
                 body.setdefault("output_config", {})["format"] = {"type": "json_schema", "schema": schema}
             if "stop" in params:
                 body["stop_sequences"] = [params["stop"]] if isinstance(params["stop"], str) else params["stop"]
             path = "/messages"
         elif wire_provider == "lmstudio":
+            if sampling.get("temperature", 0) > 1:
+                omit(("temperature",), "LM Studio native chat accepts 0 to 1")
             content = [{"type": "text", "content": prompt}] if prompt else []
             content += [{"type": "image", "data_url": image} for image in images]
             body = {"model": model_id, "input": content, "store": False, **sampling}
@@ -607,9 +651,10 @@ class Provider:
                 if allowed is None:
                     allowed = ["off", "on", "low", "medium", "high"]
                 if selected not in allowed:
-                    raise ValueError(f"Unsupported LM Studio reasoning '{reasoning}'. Choose default"
-                                     + (f" or one of: {', '.join(allowed)}." if allowed else ". This model exposes no reasoning control."))
-                body["reasoning"] = selected
+                    choices = ", ".join(["default", *allowed])
+                    unsupported(f"LM Studio does not support reasoning '{reasoning}' on this model. Available choices are {choices}.")
+                else:
+                    body["reasoning"] = selected
             path = "/api/v1/chat"
         else:
             messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
@@ -631,7 +676,7 @@ class Provider:
                     allowed = _mapping(info.metadata.get("thinking")).get("values") if info else None
                     lacks_thinking = isinstance(raw_caps, list) and "thinking" not in raw_caps
                     if lacks_thinking or (isinstance(allowed, list) and selected not in allowed):
-                        notices.append(f"Ignored reasoning {reasoning}: it is not supported by this Ollama model.")
+                        unsupported(f"Ignored reasoning {reasoning}: it is not supported by this Ollama model.")
                     else:
                         body["think"] = selected
                 if schema is not None:

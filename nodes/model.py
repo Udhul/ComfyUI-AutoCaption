@@ -9,6 +9,11 @@ from ..core.providers import DEFAULT_KEY_ENVS, ModelConfig
 
 MODEL = io.Custom("MODEL_PROXY")
 MODEL_PLACEHOLDER = "(enter model ID)"
+MEMORY_POLICIES = {
+    "Keep models loaded": "keep",
+    "Unload all ComfyUI models": "offload ComfyUI models",
+    "Set free VRAM target": "free target VRAM",
+}
 
 
 def external_access_input():
@@ -28,9 +33,11 @@ class ModelLoader(io.ComfyNode):
             node_id="AutoCaptionModelLoader", display_name="Model Connection", category="autocaption",
             description="Choose a backend and model. Connect to any number of Generate nodes. Models load on use, not when this configuration is cached.",
             inputs=[
-                io.Combo.Input("provider", options=list(DEFAULT_KEY_ENVS), default="lmstudio"),
+                io.Combo.Input("provider", options=list(DEFAULT_KEY_ENVS), default="lmstudio",
+                               tooltip="Select the server API. Loopback model lists refresh automatically. Other servers require Refresh models."),
                 io.String.Input("base_url", display_name="server URL", default="", tooltip="Blank uses loopback for local providers. OpenAI and Anthropic require an explicit URL. Use a private LAN IP to avoid DNS."),
-                io.Combo.Input("model", options=[MODEL_PLACEHOLDER], default=MODEL_PLACEHOLDER),
+                io.Combo.Input("model", options=[MODEL_PLACEHOLDER], default=MODEL_PLACEHOLDER,
+                               tooltip="Choose a model from this server or enter its ID under Advanced. Refresh preserves a saved selection."),
                 io.String.Input("model_override", display_name="manual model ID", advanced=True, default="", tooltip="Manual model ID; overrides the dropdown and works when discovery is unavailable."),
                 io.String.Input("api_key_env", display_name="API key variable", advanced=True, default="", tooltip="Server environment variable name, never a secret. External custom endpoints require an explicit name for authentication."),
                 io.Boolean.Input("vision_only", display_name="vision only", advanced=True, default=False, tooltip="Filter model discovery. Models with unknown capabilities remain available."),
@@ -38,22 +45,22 @@ class ModelLoader(io.ComfyNode):
                 io.String.Input("load_options", default="", multiline=True, advanced=True, dynamic_prompts=False,
                                 placeholder='Managed load options, e.g. {"context_length":8192}',
                                 tooltip="Provider-specific load settings. Used only with managed lifecycle."),
-                io.Int.Input("timeout", display_name="timeout (s)", default=120, min=1, max=3600, advanced=True),
-                io.DynamicCombo.Input("comfy_memory", display_name="before generation", optional=True,
-                                      tooltip="Choose offload for a shared GPU. ComfyUI handles reloading its models on demand.",
+                io.Int.Input("timeout", display_name="timeout (s)", default=120, min=1, max=3600, advanced=True,
+                             tooltip="Maximum seconds per provider request. Increase for slow loads or longer reasoning."),
+                io.DynamicCombo.Input("comfy_memory", display_name="ComfyUI before LLM", optional=True,
+                                      tooltip="Keep loaded uses no memory action. Unload all frees space for a shared GPU. A free VRAM target asks ComfyUI to offload only as needed. Models reload on demand.",
                                       options=[
-                    io.DynamicCombo.Option("keep", []),
-                    io.DynamicCombo.Option("offload ComfyUI models", []),
-                    io.DynamicCombo.Option("free target VRAM", [
-                        io.Float.Input("free_gib", display_name="target free GiB", default=4, min=0.25, max=1024, step=0.25,
-                                       tooltip="Request this much total free memory on ComfyUI's current device. Best effort."),
-                    ]),
+                    io.DynamicCombo.Option(label, [
+                        io.Float.Input("free_gib", display_name="free VRAM goal (GiB)", default=4, min=0.25, max=1024, step=0.25,
+                                       tooltip="Total free VRAM desired before the LLM runs, in GiB. If enough is free already, ComfyUI can leave models loaded. Best effort."),
+                    ] if label in ("Set free VRAM target", "free target VRAM") else [])
+                    for label in (*MEMORY_POLICIES, *MEMORY_POLICIES.values())
                 ]),
-                io.Boolean.Input("unload_after_execution", display_name="unload LLM after batch", default=False, optional=True,
-                                 tooltip="Unload this LM Studio or Ollama model after each Generate batch. Leave off to reuse it between stages."),
+                io.Boolean.Input("unload_after_execution", display_name="Unload LLM after batch", default=False, optional=True,
+                                 tooltip="Enable to give VRAM back to ComfyUI after generation. Applies to the selected LM Studio or Ollama instance. Leave off to reuse it between stages."),
                 external_access_input(),
             ],
-            outputs=[MODEL.Output("model_proxy", display_name="model")],
+            outputs=[MODEL.Output("model_proxy", display_name="model", tooltip="Share this connection across Generate nodes. The LLM loads when used.")],
         )
 
     @classmethod
@@ -80,9 +87,9 @@ class ModelLoader(io.ComfyNode):
             raise ValueError("Choose managed lifecycle to apply load_options, or clear them.")
         config = ModelConfig(provider=provider, base_url=base_url, model=selected, api_key_env=api_key_env,
                              timeout=timeout, lifecycle=lifecycle, load_options=options, allow_external=allow_external)
-        memory = comfy_memory or {"comfy_memory": "keep"}
-        policy = memory["comfy_memory"]
-        if policy not in ("keep", "offload ComfyUI models", "free target VRAM"):
+        memory = comfy_memory or {"comfy_memory": "Keep models loaded"}
+        policy = MEMORY_POLICIES.get(memory["comfy_memory"], memory["comfy_memory"])
+        if policy not in MEMORY_POLICIES.values():
             raise ValueError("Choose a supported ComfyUI memory policy.")
         target = 0
         if policy == "free target VRAM":

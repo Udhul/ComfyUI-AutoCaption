@@ -85,9 +85,9 @@ async def test_shared_memory_policy_preflights_all_items_then_releases_once(back
     monkeypatch.setattr(model_management, "get_free_memory", lambda dev: 5 * 1024**3)
     monkeypatch.setattr(model_management, "free_memory", lambda size, dev: backend.events.append((size, dev)))
     shared = ModelLoader.execute("lmstudio", "", "test", lifecycle="managed", unload_after_execution=True,
-                                 comfy_memory={"comfy_memory": "free target VRAM", "free_gib": 4.5}).result[0]
+                                 comfy_memory={"comfy_memory": "Set free VRAM target", "free_gib": 4.5}).result[0]
     with pytest.raises(ValueError, match="reasoning.*seed"):
-        await Generate.execute(shared, ["one", "two"], seed=[-1, 0], parameters='{"reasoning":"off"}')
+        await Generate.execute(shared, ["one", "two"], seed=[-1, 0], parameters=Settings.execute(reasoning="off", drop_unsupported=False).result[0])
     assert not backend.events
     await Generate.execute(shared, ["one", "two"])
     assert backend.events[:3] == [(int(4.5 * 1024**3), device), "empty_cache", "load"]
